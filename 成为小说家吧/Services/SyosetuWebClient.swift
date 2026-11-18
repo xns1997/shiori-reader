@@ -97,6 +97,20 @@ actor SyosetuWebClient {
         return String((novel.synopsis + "\n" + novel.keywords.joined(separator: " ")).prefix(limit))
     }
 
+    func animeCatalog(year: Int? = nil) async throws -> AnimeCatalogPage {
+        var components = URLComponents()
+        components.scheme = "https"
+        components.host = "syosetu.com"
+        if let year {
+            components.path = "/commercialization/anime/year/\(year)/"
+        } else {
+            components.path = "/commercialization/anime/"
+        }
+        guard let url = components.url else { throw NarouError.badURL }
+        let page = try await html(from: url, referer: "https://syosetu.com/")
+        return SyosetuParser.parseAnimeCatalog(page, fallbackYear: year ?? Calendar.current.component(.year, from: .now))
+    }
+
     private func baseURL(for novel: Novel) throws -> URL {
         var components = URLComponents()
         components.scheme = "https"
@@ -106,10 +120,10 @@ actor SyosetuWebClient {
         return url
     }
 
-    private func html(from url: URL) async throws -> String {
+    private func html(from url: URL, referer: String = "https://ncode.syosetu.com/") async throws -> String {
         var request = URLRequest(url: url)
         request.setValue(desktopUA, forHTTPHeaderField: "User-Agent")
-        request.setValue("https://ncode.syosetu.com/", forHTTPHeaderField: "Referer")
+        request.setValue(referer, forHTTPHeaderField: "Referer")
         request.timeoutInterval = 25
 
         var lastError: Error?

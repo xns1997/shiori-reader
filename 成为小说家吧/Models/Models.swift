@@ -88,9 +88,12 @@ struct Novel: Identifiable, Codable, Hashable, Sendable {
     /// Narou's `general_firstup`: the year the work first appeared. Optional
     /// because older cached payloads predate this field.
     var firstPublishedAt: Date? = nil
+    /// Official genre text from the commercialization catalog. Search API
+    /// results leave this nil and use `genreCode`.
+    var genreName: String? = nil
 
     var id: String { code }
-    var genreLabel: String { GenreCatalog.name(for: genreCode ?? bigGenre.rawValue * 100) }
+    var genreLabel: String { genreName ?? GenreCatalog.name(for: genreCode ?? bigGenre.rawValue * 100) }
     var readingMinutes: Int { max(1, characterCount / 450) }
 
     var webURL: URL {
@@ -121,6 +124,41 @@ struct Novel: Identifiable, Codable, Hashable, Sendable {
             rank: nil
         )
     }
+}
+
+// MARK: - Anime catalog
+
+enum AnimeSeason: String, CaseIterable, Codable, Identifiable, Sendable {
+    case winter
+    case spring
+    case summer
+    case autumn
+
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .winter: "冬"
+        case .spring: "春"
+        case .summer: "夏"
+        case .autumn: "秋"
+        }
+    }
+}
+
+struct AnimeCatalogEntry: Identifiable, Hashable, Sendable {
+    var novel: Novel
+    var year: Int
+    var season: AnimeSeason
+    var imageURL: URL?
+
+    var id: String { "\(year)-\(season.rawValue)-\(novel.code)" }
+}
+
+struct AnimeCatalogPage: Sendable {
+    var year: Int
+    var years: [Int]
+    var entries: [AnimeCatalogEntry]
+    var seasonOrder: [AnimeSeason]
 }
 
 // MARK: - Table of contents

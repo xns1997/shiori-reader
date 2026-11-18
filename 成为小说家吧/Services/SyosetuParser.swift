@@ -64,6 +64,111 @@ enum SyosetuParser {
         return TOCResult(chapters: chapters, lastPage: lastPage)
     }
 
+    // MARK: Anime catalog
+
+    /// Parses https://syosetu.com/commercialization/anime/
+    /// The page groups works by season headings such as `2026 秋アニメ`.
+    static func parseAnimeCatalog(_ html: String, fallbackYear: Int) -> AnimeCatalogPage {
+        let headingPattern = #"<h2 class="c-intro-novel__block-title"[^>]*id="(winter|spring|summer|autumn)"[^>]*>([\s\S]*?)</h2>"#
+        let headings = matches(headingPattern, in: html)
+        let ns = html as NSString
+        var entries: [AnimeCatalogEntry] = []
+        var seasonOrder: [AnimeSeason] = []
+
+        for (index, heading) in headings.enumerated() {
+            let end = index + 1 < headings.count
+                ? headings[index + 1].range.location
+                : ns.length
+            guard end > heading.range.upperBound else { continue }
+            let block = ns.substring(with: NSRange(
+                location: heading.range.upperBound,
+                length: end - heading.range.upperBound
+            ))
+            let title = cleanText(heading.groups.count > 1 ? heading.groups[1] : "")
+            let year = Int(title.prefix(4)) ?? fallbackYear
+            guard let season = AnimeSeason(rawValue: heading.groups[0]) else { continue }
+            if !seasonOrder.contains(season) { seasonOrder.append(season) }
+
+            let itemPattern = #"<section class="c-intro-novel__item">([\s\S]*?)</section>"#
+            for item in matches(itemPattern, in: block) {
+                guard let body = item.groups.first,
+                      let code = firstGroup(#"<h3 class="c-intro-novel__novels-title"><a href="https://ncode\.syosetu\.com/([^/"]+)/""#, in: body),
+                      let rawTitle = firstGroup(#"<h3 class="c-intro-novel__novels-title"><a[^>]*>([\s\S]*?)</a>"#, in: body)
+                else { continue }
+
+                let title = cleanText(rawTitle)
+                guard !title.isEmpty else { continue }
+                let author = firstGroup(
+                    #"<span class="c-intro-novel__item-info-head">作者</span>[\s\S]*?<span class="c-intro-novel__item-info-value">([\s\S]*?)</span>"#,
+                    in: body
+                ).map(cleanText) ?? "—"
+                let genre = firstGroup(
+                    #"<span class="c-intro-novel__item-info-head">ジャンル</span>[\s\S]*?<span class="c-intro-novel__item-info-value">([\s\S]*?)</span>"#,
+                    in: body
+                ).map(cleanText) ?? ""
+                let synopsis = firstGroup(
+                    #"<p class="c-intro-novel__item-main-synopsis">([\s\S]*?)</p>"#,
+                    in: body
+                ).map(cleanText) ?? ""
+                let imageURL = firstGroup(
+                    #"<div class="c-intro-novel__item-main-kv"><img[^>]*src="([^"]+)""#,
+                    in: body
+                ).flatMap { URL(string: $0) }
+
+                let novel = Novel(
+                    code: code.uppercased(),
+                    title: title,
+                    author: author,
+                    synopsis: synopsis,
+                    keywords: [],
+                    bigGenre: bigGenre(for: genre),
+                    genreCode: nil,
+                    chapterCount: 0,
+                    characterCount: 0,
+                    favoriteCount: 0,
+                    reviewCount: 0,
+                    isShortStory: false,
+                    isCompleted: false,
+                    updatedAt: nil,
+                    rankingPoint: nil,
+                    rank: nil,
+                    firstPublishedAt: nil,
+                    genreName: genre.isEmpty ? nil : genre
+                )
+                entries.append(AnimeCatalogEntry(
+                    novel: novel,
+                    year: year,
+                    season: season,
+                    imageURL: imageURL
+                ))
+            }
+        }
+
+        let yearValues = matches(#"commercialization/anime/year/(\d{4})/"#, in: html)
+            .compactMap { Int($0.groups[0]) }
+        var years = Array(Set(yearValues + [fallbackYear])).sorted(by: >)
+        if years.isEmpty { years = [fallbackYear] }
+
+        return AnimeCatalogPage(
+            year: entries.first?.year ?? fallbackYear,
+            years: years,
+            entries: entries,
+            seasonOrder: seasonOrder
+        )
+    }
+
+    private static func bigGenre(for rawGenre: String) -> BigGenre {
+        let genre = rawGenre.lowercased()
+        if genre.contains("恋愛") { return .romance }
+        if genre.contains("ファンタジー") { return .fantasy }
+        if genre.contains("sf") || genre.contains("ＳＦ") { return .scienceFiction }
+        if genre.contains("文芸") || genre.contains("推理") || genre.contains("歴史") {
+            return .literature
+        }
+        if genre.contains("ホラー") { return .other }
+        return .other
+    }
+
     // MARK: Chapter
 
     static func parseChapter(_ html: String,
