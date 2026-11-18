@@ -1,0 +1,131 @@
+import Foundation
+import Observation
+import SwiftUI
+
+struct ToastMessage: Identifiable, Equatable {
+    var id = UUID()
+    var text: String
+    var symbol: String = "checkmark.circle.fill"
+}
+
+@MainActor
+@Observable
+final class AppEnvironment {
+    let api: NarouAPIClient
+    let web: SyosetuWebClient
+    let chapterCache: ChapterCache
+    let translationStore: TranslationStore
+    let repository: NovelRepository
+    let library: LibraryStore
+    let glossary: GlossaryStore
+    let bookTranslationSettings: BookTranslationSettings
+    let modelStore: ModelStore
+    let translation: TranslationCoordinator
+    let searchHistory: SearchHistoryStore
+
+    var selectedSection: AppSection = .home
+    var readerRequest: ReaderRequest?
+    var searchIntent: SearchIntent?
+    var toast: ToastMessage?
+
+    init() {
+        AppFiles.prepareStorage()
+        let api = NarouAPIClient()
+        let web = SyosetuWebClient()
+        let cache = ChapterCache()
+        let translations = TranslationStore()
+        self.api = api
+        self.web = web
+        self.chapterCache = cache
+        self.translationStore = translations
+        self.repository = NovelRepository(api: api, web: web, cache: cache)
+        self.library = LibraryStore()
+        self.glossary = GlossaryStore()
+        self.bookTranslationSettings = BookTranslationSettings()
+        let models = ModelStore()
+        self.modelStore = models
+        self.translation = TranslationCoordinator(modelStore: models)
+        self.searchHistory = SearchHistoryStore()
+
+        Task {
+            await cache.trimAutomaticCache()
+            await translations.trimAutomaticCache()
+        }
+    }
+
+    func openReader(novel: Novel,
+                    chapterIndex: Int? = nil,
+                    pageIndex: Int = 0,
+                    mode: ReadingMode = .original,
+                    targetLanguage: TranslationLanguage? = nil) {
+        let shelf = library.addIfNeeded(novel)
+        let chapter = chapterIndex ?? max(1, shelf.lastChapterIndex)
+        let page = chapterIndex == nil ? max(0, shelf.lastPageIndex) : pageIndex
+        readerRequest = ReaderRequest(
+            novel: shelf.novel,
+            chapterIndex: chapter,
+            pageIndex: page,
+            initialMode: mode,
+            targetLanguage: targetLanguage
+                ?? bookTranslationSettings.language(for: novel.code),
+            beganFromShelf: true
+        )
+    }
+
+    func continueReading(_ book: ShelfBook, mode: ReadingMode = .original) {
+        openReader(
+            novel: book.novel,
+            chapterIndex: max(1, book.lastChapterIndex),
+            pageIndex: max(0, book.lastPageIndex),
+            mode: mode
+        )
+    }
+
+    func openSearch(query: String = "", genre: BigGenre? = nil) {
+        searchIntent = SearchIntent(query: query, bigGenre: genre)
+        selectedSection = .search
+    }
+
+    func showToast(_ text: String, symbol: String = "checkmark.circle.fill") {
+        toast = ToastMessage(text: text, symbol: symbol)
+    }
+
+    func addToShelf(_ novel: Novel, status: ReadingStatus = .planned) {
+        if library.contains(novel.code) {
+            showToast("已在书架中", symbol: "books.vertical.fill")
+        } else {
+            library.add(novel, status: status)
+            showToast("已加入书架", symbol: "books.vertical.fill")
+        }
+    }
+}
+
+@MainActor
+@Observable
+final class SearchHistoryStore {
+    private(set) var queries: [String] = []
+    private let key = "shiori.search.history"
+
+    init() {
+        queries = UserDefaults.standard.stringArray(forKey: key) ?? []
+    }
+
+    func record(_ query: String) {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        queries.removeAll { $0 == trimmed }
+        queries.insert(trimmed, at: 0)
+        if queries.count > 8 { queries = Array(queries.prefix(8)) }
+        UserDefaults.standard.set(queries, forKey: key)
+    }
+
+    func remove(_ query: String) {
+        queries.removeAll { $0 == query }
+        UserDefaults.standard.set(queries, forKey: key)
+    }
+
+    func clear() {
+        queries = []
+        UserDefaults.standard.removeObject(forKey: key)
+    }
+}

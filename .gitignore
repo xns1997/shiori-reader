@@ -1,0 +1,54 @@
+# macOS
+.DS_Store
+**/.DS_Store
+
+# Xcode user data
+**/xcuserdata/
+*.xcuserstate
+*.xcscmblueprint
+*.xccheckout
+*.xcodeproj/project.xcworkspace/xcuserdata/
+*.xcodeproj/xcuserdata/
+
+# Build products
+DerivedData/
+build/
+Build/
+*.ipa
+*.xcarchive
+*.dSYM
+*.app
+*.zip
+
+# Swift Package Manager
+.build/
+**/.build/
+.swiftpm/
+**/.swiftpm/
+
+# Models and binaries (fetch/import at runtime)
+*.gguf
+*.bin
+*.mlmodel
+*.mlpackage
+/Models/
+**/Resources/Models/
+
+# Credentials and local configuration
+.env
+.env.*
+*.p12
+*.mobileprovision
+*.cer
+*.key
+Secrets/
+Config/Local/
+
+# Logs / temporary files
+*.log
+*.tmp
+*.swp
+
+# IDE
+.idea/
+.vscode/

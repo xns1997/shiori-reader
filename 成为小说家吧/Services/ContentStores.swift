@@ -1,0 +1,511 @@
+import Foundation
+
+struct TranslationCacheEntry: Identifiable, Sendable {
+    let index: Int
+    let language: TranslationLanguage
+    let bytes: Int64
+    let modifiedAt: Date
+
+    var id: String { "\(index)-\(language.code)" }
+}
+
+actor ChapterCache {
+    private let root: URL
+    private let pinsURL: URL
+    private let fileManager = FileManager.default
+    private var pinned: [String: Set<Int>]
+    private var trimTask: Task<Void, Never>?
+    private var lastTrimCheck = Date.distantPast
+    private var bulkCachingDepth = 0
+
+    struct PinFile: Codable {
+        var version: Int
+        var books: [String: [Int]]
+    }
+
+    init(root: URL = AppFiles.chapters, pinsURL: URL = AppFiles.chapterPins) {
+        self.root = root
+        self.pinsURL = pinsURL
+        do {
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        } catch {
+            Self.report(error, context: "章节缓存目录创建失败")
+        }
+        do {
+            if let file = try JSONFile.loadChecked(PinFile.self, from: pinsURL) {
+                self.pinned = file.books.mapValues(Set.init)
+            } else {
+                self.pinned = [:]
+            }
+        } catch {
+            JSONFile.quarantine(pinsURL)
+            self.pinned = [:]
+            Self.report(error, context: "离线固定标记读取失败，已移开损坏文件")
+        }
+    }
+
+    private nonisolated static func report(_ error: Error, context: String) {
+        let message = error.localizedDescription
+        Task { @MainActor in
+            AppErrorReporter.shared.report(title: context, message: message)
+        }
+    }
+
+    private func directory(for code: String) -> URL {
+        root.appendingPathComponent(AppFiles.safeCode(code), isDirectory: true)
+    }
+
+    private func fileURL(code: String, index: Int) -> URL {
+        directory(for: code).appendingPathComponent("\(index).json")
+    }
+
+    func load(code: String, index: Int) -> Chapter? {
+        let url = fileURL(code: code, index: index)
+        let chapter: Chapter
+        do {
+            guard let loaded = try JSONFile.loadChecked(Chapter.self, from: url) else { return nil }
+            chapter = loaded
+        } catch {
+            JSONFile.quarantine(url)
+            Self.report(error, context: "章节缓存读取失败，已移开损坏文件")
+            return nil
+        }
+        // LRU is based on access time; the write happens once per opened chapter.
+        try? fileManager.setAttributes([.modificationDate: Date()], ofItemAtPath: url.path)
+        return chapter
+    }
+
+    func save(_ chapter: Chapter) throws {
+        let dir = directory(for: chapter.novelCode)
+        try fileManager.createDirectory(at: dir, withIntermediateDirectories: true)
+        try JSONFile.save(chapter, to: fileURL(code: chapter.novelCode, index: chapter.index))
+        scheduleTrim()
+    }
+
+    func has(code: String, index: Int) -> Bool {
+        fileManager.fileExists(atPath: fileURL(code: code, index: index).path)
+    }
+
+    func cachedIndexes(code: String) -> [Int] {
+        guard let contents = try? fileManager.contentsOfDirectory(
+            at: directory(for: code),
+            includingPropertiesForKeys: nil
+        ) else { return [] }
+        return contents.compactMap {
+            Int($0.deletingPathExtension().lastPathComponent)
+        }.sorted()
+    }
+
+    func count(code: String) -> Int {
+        cachedIndexes(code: code).count
+    }
+
+    func remove(code: String, index: Int) throws {
+        let url = fileURL(code: code, index: index)
+        if fileManager.fileExists(atPath: url.path) {
+            try fileManager.removeItem(at: url)
+        }
+        let key = AppFiles.safeCode(code)
+        if pinned[key]?.remove(index) != nil {
+            savePins()
+        }
+    }
+
+    func removeBook(code: String) throws {
+        let url = directory(for: code)
+        if fileManager.fileExists(atPath: url.path) {
+            try fileManager.removeItem(at: url)
+        }
+        let key = AppFiles.safeCode(code)
+        if pinned.removeValue(forKey: key) != nil {
+            savePins()
+        }
+    }
+
+    func removeAll() throws {
+        let contents = try fileManager.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
+        for item in contents {
+            try fileManager.removeItem(at: item)
+        }
+        pinned = [:]
+        savePins()
+    }
+
+    /// Marks chapters from an explicit full-book download as offline content.
+    /// Pinned files never participate in automatic LRU eviction.
+    /// Suppress automatic eviction while a deliberate full-book download is
+    /// in flight, so trimming cannot remove chapters before they are pinned.
+    func beginBulkCaching() {
+        bulkCachingDepth += 1
+    }
+
+    func endBulkCaching() {
+        bulkCachingDepth = max(0, bulkCachingDepth - 1)
+    }
+
+    func pin(code: String, indexes: Set<Int>) {
+        guard !indexes.isEmpty else { return }
+        let key = AppFiles.safeCode(code)
+        pinned[key, default: []].formUnion(indexes)
+        savePins()
+    }
+
+    func pinnedIndexes(code: String) -> Set<Int> {
+        pinned[AppFiles.safeCode(code)] ?? []
+    }
+
+    func isPinned(code: String, index: Int) -> Bool {
+        pinned[AppFiles.safeCode(code)]?.contains(index) == true
+    }
+
+    func totalSize() -> Int64 {
+        JSONFile.directorySize(root)
+    }
+
+    func bookSize(code: String) -> Int64 {
+        JSONFile.directorySize(directory(for: code))
+    }
+
+    /// Keeps automatically cached chapters under the shared automatic limit.
+    /// Pinned chapters are skipped entirely.
+    func trimAutomaticCache(limitBytes: Int64? = nil) {
+        let limit = limitBytes ?? CachePolicy.limitBytes
+        guard limit > 0 else { return }
+        guard let enumerator = fileManager.enumerator(
+            at: root,
+            includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey, .isRegularFileKey],
+            options: [.skipsHiddenFiles]
+        ) else { return }
+
+        struct Entry {
+            let url: URL
+            let size: Int64
+            let date: Date
+        }
+        var automatic: [Entry] = []
+        for case let url as URL in enumerator {
+            guard url.pathExtension == "json",
+                  let index = Int(url.deletingPathExtension().lastPathComponent),
+                  let values = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey, .isRegularFileKey]),
+                  values.isRegularFile == true else { continue }
+            let codeKey = url.deletingLastPathComponent().lastPathComponent
+            if pinned[codeKey]?.contains(index) == true { continue }
+            automatic.append(Entry(
+                url: url,
+                size: Int64(values.fileSize ?? 0),
+                date: values.contentModificationDate ?? .distantPast
+            ))
+        }
+
+        var total = automatic.reduce(Int64(0)) { $0 + $1.size }
+        guard total > limit else { return }
+        let target = limit * 9 / 10
+        for entry in automatic.sorted(by: { $0.date < $1.date }) {
+            guard total > target else { break }
+            do {
+                try fileManager.removeItem(at: entry.url)
+                total -= entry.size
+            } catch {
+                // Keep the accounting accurate if the system refuses deletion.
+                continue
+            }
+        }
+    }
+
+    private func scheduleTrim() {
+        guard bulkCachingDepth == 0 else { return }
+        guard Date().timeIntervalSince(lastTrimCheck) > 60 else { return }
+        lastTrimCheck = .now
+        trimTask?.cancel()
+        trimTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(1.5))
+            guard !Task.isCancelled else { return }
+            await self?.trimAutomaticCache()
+        }
+    }
+
+    private func savePins() {
+        let file = PinFile(version: 1, books: pinned.mapValues { $0.sorted() })
+        do {
+            try JSONFile.save(file, to: pinsURL)
+        } catch {
+            Self.report(error, context: "离线固定标记保存失败")
+        }
+    }
+
+    func saveTOC(_ chapters: [TOCChapter], code: String) {
+        let url = AppFiles.toc.appendingPathComponent("\(AppFiles.safeCode(code)).json")
+        do {
+            try JSONFile.save(chapters, to: url)
+        } catch {
+            Self.report(error, context: "目录缓存保存失败")
+        }
+    }
+
+    func loadTOC(code: String) -> [TOCChapter]? {
+        let url = AppFiles.toc.appendingPathComponent("\(AppFiles.safeCode(code)).json")
+        do {
+            return try JSONFile.loadChecked([TOCChapter].self, from: url)
+        } catch {
+            JSONFile.quarantine(url)
+            Self.report(error, context: "目录缓存读取失败，已移开损坏文件")
+            return nil
+        }
+    }
+
+    func clearTOC() throws {
+        let contents = try fileManager.contentsOfDirectory(at: AppFiles.toc, includingPropertiesForKeys: nil)
+        for item in contents {
+            try fileManager.removeItem(at: item)
+        }
+    }
+
+    func removeTOC(code: String) throws {
+        let url = AppFiles.toc.appendingPathComponent("\(AppFiles.safeCode(code)).json")
+        guard fileManager.fileExists(atPath: url.path) else { return }
+        try fileManager.removeItem(at: url)
+    }
+
+    func bookCodes() -> [String] {
+        guard let contents = try? fileManager.contentsOfDirectory(
+            at: root,
+            includingPropertiesForKeys: [.isDirectoryKey]
+        ) else { return [] }
+        return contents.compactMap { url in
+            let values = try? url.resourceValues(forKeys: [.isDirectoryKey])
+            return values?.isDirectory == true ? url.lastPathComponent : nil
+        }.sorted()
+    }
+
+    func tocCodes() -> [String] {
+        guard let contents = try? fileManager.contentsOfDirectory(
+            at: AppFiles.toc,
+            includingPropertiesForKeys: nil
+        ) else { return [] }
+        return contents
+            .filter { $0.pathExtension == "json" }
+            .map { $0.deletingPathExtension().lastPathComponent }
+            .sorted()
+    }
+
+    func tocSize(code: String) -> Int64 {
+        let url = AppFiles.toc.appendingPathComponent("\(AppFiles.safeCode(code)).json")
+        return JSONFile.size(of: url)
+    }
+}
+
+actor TranslationStore {
+    private let root: URL
+    private let fileManager = FileManager.default
+    private var trimTask: Task<Void, Never>?
+    private var lastTrimCheck = Date.distantPast
+
+    init(root: URL = AppFiles.translations) {
+        self.root = root
+        do {
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        } catch {
+            Self.report(error, context: "译文缓存目录创建失败")
+        }
+    }
+
+    private nonisolated static func report(_ error: Error, context: String) {
+        let message = error.localizedDescription
+        Task { @MainActor in
+            AppErrorReporter.shared.report(title: context, message: message)
+        }
+    }
+
+    private func directory(for code: String) -> URL {
+        root.appendingPathComponent(AppFiles.safeCode(code), isDirectory: true)
+    }
+
+    private func fileURL(code: String, index: Int, language: TranslationLanguage) -> URL {
+        directory(for: code).appendingPathComponent("\(index)-\(language.code).json")
+    }
+
+    func load(code: String, index: Int, language: TranslationLanguage) -> ChapterTranslation? {
+        let url = fileURL(code: code, index: index, language: language)
+        let translation: ChapterTranslation
+        do {
+            guard let loaded = try JSONFile.loadChecked(ChapterTranslation.self, from: url) else { return nil }
+            translation = loaded
+        } catch {
+            JSONFile.quarantine(url)
+            Self.report(error, context: "译文缓存读取失败，已移开损坏文件")
+            return nil
+        }
+        try? fileManager.setAttributes([.modificationDate: Date()], ofItemAtPath: url.path)
+        return translation
+    }
+
+    func save(_ translation: ChapterTranslation) throws {
+        let dir = directory(for: translation.novelCode)
+        try fileManager.createDirectory(at: dir, withIntermediateDirectories: true)
+        try JSONFile.save(
+            translation,
+            to: fileURL(code: translation.novelCode, index: translation.chapterIndex, language: translation.language)
+        )
+        scheduleTrim()
+    }
+
+    func has(code: String, index: Int, language: TranslationLanguage) -> Bool {
+        fileManager.fileExists(atPath: fileURL(code: code, index: index, language: language).path)
+    }
+
+    func count(code: String) -> Int {
+        guard let contents = try? fileManager.contentsOfDirectory(
+            at: directory(for: code),
+            includingPropertiesForKeys: nil
+        ) else { return 0 }
+        return contents.filter { $0.pathExtension == "json" }.count
+    }
+
+    func indexes(code: String, language: TranslationLanguage) -> [Int] {
+        guard let contents = try? fileManager.contentsOfDirectory(
+            at: directory(for: code),
+            includingPropertiesForKeys: nil
+        ) else { return [] }
+        return contents.compactMap { url -> Int? in
+            let name = url.deletingPathExtension().lastPathComponent
+            guard name.hasSuffix("-\(language.code)") else { return nil }
+            return Int(name.replacingOccurrences(of: "-\(language.code)", with: ""))
+        }.sorted()
+    }
+
+    func remove(code: String, index: Int, language: TranslationLanguage) throws {
+        let url = fileURL(code: code, index: index, language: language)
+        guard fileManager.fileExists(atPath: url.path) else { return }
+        try fileManager.removeItem(at: url)
+    }
+
+    func removeBook(code: String) throws {
+        let url = directory(for: code)
+        guard fileManager.fileExists(atPath: url.path) else { return }
+        try fileManager.removeItem(at: url)
+    }
+
+    func removeAll() throws {
+        let contents = try fileManager.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
+        for item in contents {
+            try fileManager.removeItem(at: item)
+        }
+    }
+
+    func remove(code: String, index: Int) throws {
+        for language in TranslationLanguage.allCases {
+            try remove(code: code, index: index, language: language)
+        }
+    }
+
+    func codes() -> [String] {
+        guard let contents = try? fileManager.contentsOfDirectory(
+            at: root,
+            includingPropertiesForKeys: [.isDirectoryKey]
+        ) else { return [] }
+        return contents.compactMap { url in
+            let values = try? url.resourceValues(forKeys: [.isDirectoryKey])
+            return values?.isDirectory == true ? url.lastPathComponent : nil
+        }.sorted()
+    }
+
+    func entries(code: String) -> [TranslationCacheEntry] {
+        guard let contents = try? fileManager.contentsOfDirectory(
+            at: directory(for: code),
+            includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey]
+        ) else { return [] }
+
+        return contents.compactMap { url -> TranslationCacheEntry? in
+            guard url.pathExtension == "json" else { return nil }
+            let stem = url.deletingPathExtension().lastPathComponent
+            var parsed: (index: Int, language: TranslationLanguage)?
+            for language in TranslationLanguage.allCases {
+                let suffix = "-\(language.code)"
+                guard stem.hasSuffix(suffix) else { continue }
+                let indexPart = String(stem.dropLast(suffix.count))
+                if let index = Int(indexPart) {
+                    parsed = (index, language)
+                    break
+                }
+            }
+            guard let parsed else { return nil }
+            let values = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
+            return TranslationCacheEntry(
+                index: parsed.index,
+                language: parsed.language,
+                bytes: Int64(values?.fileSize ?? 0),
+                modifiedAt: values?.contentModificationDate ?? .distantPast
+            )
+        }
+        .sorted { lhs, rhs in
+            if lhs.index != rhs.index { return lhs.index < rhs.index }
+            return languageRank(lhs.language) < languageRank(rhs.language)
+        }
+    }
+
+    private func languageRank(_ language: TranslationLanguage) -> Int {
+        TranslationLanguage.allCases.firstIndex(of: language) ?? 0
+    }
+
+    func bookSize(code: String) -> Int64 {
+        JSONFile.directorySize(directory(for: code))
+    }
+
+    func totalSize() -> Int64 {
+        JSONFile.directorySize(root)
+    }
+
+    /// Cached translations are automatic: keep the most recently used files
+    /// under the shared automatic limit. Translation entries are never pinned.
+    func trimAutomaticCache(limitBytes: Int64? = nil) {
+        let limit = limitBytes ?? CachePolicy.limitBytes
+        guard limit > 0 else { return }
+        guard let enumerator = fileManager.enumerator(
+            at: root,
+            includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey, .isRegularFileKey],
+            options: [.skipsHiddenFiles]
+        ) else { return }
+
+        struct Entry {
+            let url: URL
+            let size: Int64
+            let date: Date
+        }
+        var entries: [Entry] = []
+        for case let url as URL in enumerator {
+            guard url.pathExtension == "json",
+                  let values = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey, .isRegularFileKey]),
+                  values.isRegularFile == true else { continue }
+            entries.append(Entry(
+                url: url,
+                size: Int64(values.fileSize ?? 0),
+                date: values.contentModificationDate ?? .distantPast
+            ))
+        }
+
+        var total = entries.reduce(Int64(0)) { $0 + $1.size }
+        guard total > limit else { return }
+        let target = limit * 9 / 10
+        for entry in entries.sorted(by: { $0.date < $1.date }) {
+            guard total > target else { break }
+            do {
+                try fileManager.removeItem(at: entry.url)
+                total -= entry.size
+            } catch {
+                // Keep the accounting accurate if the system refuses deletion.
+                continue
+            }
+        }
+    }
+
+    private func scheduleTrim() {
+        guard Date().timeIntervalSince(lastTrimCheck) > 60 else { return }
+        lastTrimCheck = .now
+        trimTask?.cancel()
+        trimTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(1.5))
+            guard !Task.isCancelled else { return }
+            await self?.trimAutomaticCache()
+        }
+    }
+}

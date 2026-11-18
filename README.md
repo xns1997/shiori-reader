@@ -1,0 +1,262 @@
+# 栞 / Shiori
+
+一个面向 **iPhone / iPad / Mac** 的非官方「小説家になろう」阅读器。
+
+```bash
+git clone https://github.com/xns1997/shiori-reader.git
+```
+
+- iPad 与 Mac 完整适配横竖屏：横屏切换双栏首页、双栏作品页、双列搜索与设置书桌，窗口变窄时自动回退单列
+- iPhone 保持竖屏单列阅读，使用标签栏；iPad / Mac 使用自绘书卷侧栏与原生窗口控制
+- iPad 横屏与 Mac 宽幅窗口自动进入双页跨页阅读；iPad 竖屏、窄窗口和手机保持单页，书脊保留为纯留白与一条极细折线
+- 首页、今日热榜、推荐、搜索、书架、书籍管理与术语表；侧栏“发现”提供排行榜与动画化小说，iPhone 可从顶部“发现”菜单进入
+- 原文、译文与左右对照均支持横向滑动、点击两侧、底部箭头、方向键 / 空格 / PageUp / PageDown 翻页
+- 章首在正文内显示话数与标题；上一章末页在左、右页空白时，右页衔接下一章首页并显示上一章信息
+- 阅读排版可调：字号、行距、明朝 / 黑体、和纸 / 素白 / 墨夜 / 青瓷主题
+- 本地 GGUF 翻译（默认适配 `Index-Translate-2B.IQ4_XS.gguf`），原文 / 译文 / 左右对照三种阅读模式
+- 公共术语表与每本书的私有术语表分别存储：公共表全局可编辑，本书私有表单独存取并覆盖同名译名
+- 术语表支持手动增删改、启用 / 停用，以及基于本地模型或规则扫描的自动构建（写入本书私有表）
+- 章节 / 译文自动缓存按最近使用轮换，默认上限各 256 MB，可在设置中切换 128 / 256 / 512 MB
+- 显式“缓存全本”会固定保留，不参与自动淘汰；译文缓存带原文与术语指纹，内容变化后会标记为待更新
+- 翻译智能体：先通读全章扫描术语，查询公共 / 私有术语表，缺失项自动写入本书私有表；再按页翻译，并根据上下文窗口动态携带更多前文（Mac 默认 16K，iPhone / iPad 默认 8K）
+- 目标语言按书设置：在作品简介页选择语言，阅读器与翻译都使用该设置；原文、译文与对照模式都支持翻页
+- 阅读器底部直接提供“原文 / 译文 / 对照”开关与“重新翻译本章”按钮，不再弹出翻译面板
+- 阅读器目录改为左边缘抽屉：支持拖拽关闭、遮罩点击关闭、章节搜索与当前话定位；macOS 悬停有底色与抬升反馈
+- 设置中提供集中式“数据管理”页：可删除整本书、单独删除本书译文，或展开到章节删除单章译文
+- 应用内直接下载翻译模型：优先魔搭，失败后自动切换 Hugging Face，支持进度、取消、GGUF 校验
+- 用户数据、离线章节、模型与可清理缓存分层存储，大文件不进入 iCloud 备份
+- 排行榜支持日榜 / 周榜 / 月榜，并可在大类间筛选；动画化小说按「アニメ化」标签检索，并按作品初次连载年份分组、默认显示最近年份
+- 搜索页提供异世界、转生、恶役千金、作弊、恋爱、奇幻、校园、日常、动画化、书籍化等预设标签
+- 阅读进度、阅读状态、置顶和离线管理
+
+## 截图
+
+| iPad 横屏 · 首页 | Mac · 双栏首页 | iPhone · 竖屏 |
+| --- | --- | --- |
+| ![iPad 横屏首页](Screenshots/ipad-landscape-home.jpg) | ![Mac 首页](Screenshots/mac-home.jpg) | ![iPhone 首页](Screenshots/iphone-home.jpg) |
+
+| iPad · 双页阅读 | iPad · 左右对照 | iPad · 作品页 |
+| --- | --- | --- |
+| ![iPad 双页](Screenshots/ipad-spread.jpg) | ![iPad 左右对照](Screenshots/ipad-bilingual.jpg) | ![iPad 作品页](Screenshots/ipad-landscape-detail.jpg) |
+
+| iPad · 章节衔接 |
+| --- |
+| ![iPad 章节衔接](Screenshots/ipad-chapter-bridge.jpg) |
+
+| iPad · 搜索 | iPad · 设置 | iPhone · 阅读 |
+| --- | --- | --- |
+| ![iPad 搜索](Screenshots/ipad-landscape-search.jpg) | ![iPad 设置](Screenshots/ipad-landscape-settings.jpg) | ![iPhone 阅读](Screenshots/iphone-reader.jpg) |
+
+| iPad · 排行榜 | iPad · 动画化小说 |
+| --- | --- |
+| ![排行榜](Screenshots/rankings.jpg) | ![动画化小说](Screenshots/anime-novels.jpg) |
+
+| iPad · 竖屏单页译文 | iPad · 目录抽屉 |
+| --- | --- |
+| ![iPad 竖屏单页译文](Screenshots/ipad-portrait-translation.jpg) | ![目录抽屉](Screenshots/reader-toc-drawer.jpg) |
+
+## 翻译智能体
+
+每次翻译新章节时，智能体按以下顺序工作：
+
+1. **通读并扫描全章**：片假名专名、引号内名称、常见奇幻设定词，以及带称呼 / 说话动词的汉字人名，都会成为候选术语；不再把整句或日常寒暄当成术语。
+2. **查询合并术语表**：公共术语和本书私有术语一起查询；已有启用译名优先，已有空译名的私有词会被补全，公共词和用户明确停用的词不会被智能体覆盖。
+3. **主动补全缺失译名**：未收录的候选项由模型结合首次出现的前后文确定译名。目标会过滤整句、含日文假名的回声、日常物品和疑似书名幻觉；只有通过校验的译名才会写入本书私有术语表，来源标记为“自动”。
+4. **带上下文逐页翻译**：以约一页正文为一个翻译单元，Mac 默认 16384、iPhone / iPad 默认 8192 token 上下文，按上下文预算动态携带前文单元（4096 时约两页，8192 时约四页，16384 时更多）；开头不足时只用已有内容。每个单元都保留译文，供缓存与后续重试使用。
+5. **目标语言按书设置**：在作品简介页选择目标语言，按作品保存在 `UserDefaults` 的 `translation.bookLanguages` 中；打开阅读器、生成译文和读取译文缓存都使用该设置。对照模式以原文的 CoreText 分页为单位，与原文模式共享页边界和页码；译文模式使用自身目标文本分页。
+6. **阅读器内联控制**：底部直接提供“原文 / 译文 / 对照”三段开关和“重新翻译本章”按钮，不再弹出翻译面板；没有译文时点击“译文 / 对照”会自动开始翻译（需已安装模型），已有译文则立即切换；术语更新后按钮会直接显示“更新术语后重译”。
+
+| 阅读器 · 原文 / 译文 / 对照与重译 | 作品简介页 · 目标语言 |
+| --- | --- |
+| ![阅读器模式切换](Screenshots/translation-controls.jpg) | ![目标语言](Screenshots/book-target-language.jpg) |
+
+### 译文缓存结构
+
+缓存不再只是“整章一段文本”，而是一份带单元索引的文档，按作品 / 话 / 语言保存：
+
+```swift
+struct ChapterTranslation: Codable {
+    let novelCode: String
+    let chapterIndex: Int
+    let language: TranslationLanguage
+    let paragraphs: [TranslatedParagraph]   // 阅读器按段渲染
+    let glossarySnapshot: [String: String]
+    let sourceDigest: String?                // 原文指纹
+    let glossaryDigest: String?              // 合并术语指纹
+    let pageCharacterBudget: Int?            // 翻译时的约一页字符预算
+    let agentVersion: Int?
+    let autoGlossaryAdded: Int?
+    let units: [TranslationUnit]?            // 旧缓存可缺失
+
+    struct TranslationUnit: Codable {
+        let index: Int
+        let paragraphIndexes: [Int]          // 对应原文段落
+        let source: String
+        let target: String
+        let contextUnitCount: Int            // 实际带入的前文页数
+    }
+}
+```
+
+`units` 让缓存既能继续按段显示，也能在未来做单元级重试或增量更新；`contextUnitCount` 明确记录这一页实际参考了几页前文。旧版本的缓存没有 `units` 也能解码，不会因升级失效。
+
+## 缓存与术语
+
+### 缓存
+
+- **自动缓存**：阅读时缓存的章节、生成的译文各自拥有独立上限，默认 256 MB（设置页可调 128 / 256 / 512 MB）。按最近访问时间做 LRU，超过上限时只清理自动缓存。
+- **离线固定**：作品页的“缓存全本”会把章节标记为固定内容，写入 `chapter-pins.json`；这些章节不会被自动清理，也不会随系统清理 `Library/Caches` 而丢失，只有手动清除对应作品或全部缓存才会删除。
+- **翻译缓存**：译文按作品 / 话 / 语言保存，同时记录原文 SHA-256 与合并后术语表的指纹。原文或公共 / 本书私有术语发生变化时，旧译文会保留但标记为“待更新”，重新翻译后覆盖。
+- **目录与元数据**：目录保存离线副本；联网时优先更新，失败时回退本地目录。网络层另有 HTTP URLCache。
+- **兼容迁移**：旧的 `glossary.json` 会自动拆分为公共表与私有表，并备份为 `glossary.migrated.json`。
+
+### 术语表
+
+- **公共术语**：`Glossaries/public.json`，所有作品共享，可从全局术语页编辑。
+- **本书私有术语**：`Glossaries/private/<作品编号>.json`，只属于当前书；本书页的术语编辑器可切换作用范围。
+- **读取顺序**：公共术语先合并，本书私有术语后合并；同名原词由私有译名覆盖，再注入翻译提示词。
+
+| 本书私有 + 公共术语 |
+| --- |
+| ![术语表](Screenshots/glossary-book.jpg) |
+
+## 自适应推理调度
+
+本地推理不应该把所有设备当成同一种机器。`InferencePolicy` 在每次生成前后重新读取：
+
+- `hw.perflevel0.logicalcpu` / `hw.perflevel1.logicalcpu`：性能核与能效核数量
+- `hw.logicalcpu`、物理内存：设备规模
+- `ProcessInfo.thermalState`：正常 / 偏热 / 严重 / 临界
+- `isLowPowerModeEnabled`：低电量模式
+
+正常状态下，生成和预处理使用除 UI 保留核之外的全部逻辑核心；低电量模式收敛到性能核，严重热压力下进一步降到性能核减一，临界状态下只保留少量线程并插入 1.2 秒冷却。batch 大小按设备规模在 128 / 256 / 512 间选择，token 循环每 32 个 token 检查一次热状态。实现见 [InferenceScheduler.swift](成为小说家吧/Services/InferenceScheduler.swift) 与 [LlamaBridge.swift](Packages/LlamaBridge/Sources/LlamaBridge/LlamaBridge.swift)。
+
+## 异常处理
+
+- 持久化错误统一由 `AppErrorReporter` 汇总，通过根视图 Alert 展示；可重试的操作提供“重试”按钮。
+- 书架、公共/私有术语、章节缓存、译文缓存、固定标记和目录缓存均使用可区分的读取错误；损坏 JSON 会被移到 `*.corrupt-*.json` 备份，而不是静默清空。
+- 缓存删除改为抛出错误，界面只在真正成功时显示成功提示；部分失败会保留原数据并提示原因。
+- 网络 API 对超时、连接中断、429 和 5xx 做一次短退避重试；页面仍保留手动重试入口。
+- 章节/译文缓存写入失败不会阻断本次阅读，但会提示缓存不可持久化；批量缓存会汇报失败章节数。
+- 模型目录读取、移除、下载校验和暂存清理错误均有独立处理，模型文件损坏时会回到可重试状态。
+- 移除 `fatalError`、`try!`、`as!` 等崩溃路径，并清理解析器中的强制范围转换。
+
+核心实现：[AppErrorReporter.swift](成为小说家吧/App/AppErrorReporter.swift)、[AppFiles.swift](成为小说家吧/Services/AppFiles.swift)、[ContentStores.swift](成为小说家吧/Services/ContentStores.swift)。
+
+## 数据存储与模型下载
+
+### 存储分层
+
+- **用户数据**（`Application Support/Shiori`，随设备备份）：`library.json`、公共 / 本书私有术语表、阅读进度等。
+- **离线章节**（`Application Support/Shiori/Offline`，不进入 iCloud 备份）：自动缓存与手动“缓存全本”的章节、`chapter-pins.json`。放在这里是为了让用户主动离线保存的内容不会被系统清理 `Caches` 时一并清掉。
+- **模型**（不进入 iCloud 备份）：约 1.23 GB。macOS 放在 `~/Documents/Models`，方便同一份 GGUF 给其他工具使用；iOS / iPadOS 放在 `Application Support/Shiori/Models`，这是 App 自管数据的官方位置。
+- **可清理缓存**（`Library/Caches/Shiori`，不备份）：译文、TOC、模型下载暂存等可重新生成的缓存。
+- 旧版本的章节 / 译文 / TOC 会在升级后自动迁移到对应目录；macOS 旧模型会从 Application Support 迁移到 `~/Documents/Models`。原 `glossary.json` 拆分后保留为 `glossary.migrated.json`。
+- 模型下载暂存于 `Library/Caches/Shiori/ModelStaging`；取消或失败会清理临时文件，不会留下半个 GGUF。
+
+### 数据管理
+
+从「设置 → 存储 → 数据管理」进入，按作品集中查看和清理本地数据：
+
+- **删除本书**：从书架移除，并删除该作品的章节、目录、译文和私有术语；作者网站上的作品不受影响。
+- **删除本书译文**：只删除该作品的全部译文缓存，保留书架、进度、章节、目录和术语。
+- **更多清理**：可分别清除本书的章节缓存、目录缓存或私有术语，并显示各自的占用。
+- **单章删除**：展开“查看译文”，按章节删除该话所有语言的译文缓存。
+- **删除全部译文**：清空所有作品的译文；术语与章节缓存保留。
+- 页面同时显示每本书的缓存章节、译文字数、私有术语数量与占用大小。
+
+| 数据管理 |
+| --- |
+| ![数据管理](Screenshots/data-management.jpg) |
+
+### 应用内模型下载
+
+- 默认文件：`Index-Translate-2B.IQ4_XS.gguf`，约 1.23 GB。
+- 下载顺序：**魔搭 → Hugging Face**。前一个源失败时自动切换到后一个；用户可以随时取消。
+- 下载过程显示来源、字节进度和百分比；完成后检查 `GGUF` 文件头与 HTTP 文件长度，再移动到平台对应的模型目录。
+- 下载前检查可用空间（约 1.5 GB 余量要求），并提示保持应用在前台、建议使用 Wi-Fi。
+
+| 模型设置 |
+| --- |
+| ![模型设置](Screenshots/model-settings.jpg) |
+
+## 项目结构
+
+```text
+成为小说家吧/
+  App/          应用入口、根导航、全局错误报告
+  Design/       设计系统、排版、材质、按钮与自适应布局
+  Features/     Home / Reader / Discover / Shelf / Novel / Glossary / Settings
+  Models/       数据模型与标题解析
+  Services/     API、缓存、存储、推理调度、翻译智能体
+Packages/
+  LlamaBridge/  llama.cpp XCFramework 与 Swift 封装
+Config/         macOS entitlements
+Scripts/        模型与 llama.cpp 产物获取脚本
+Screenshots/    README 截图
+```
+
+## 开发与测试
+
+要求：
+
+- Xcode 27+
+- iOS / iPadOS 18+
+- macOS 15+
+- 可选：本地 GGUF 翻译模型
+
+构建 iOS 真机未签名产物：
+
+```bash
+export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+xcodebuild -project 成为小说家吧.xcodeproj \
+  -scheme 成为小说家吧 -configuration Release \
+  -destination 'generic/platform=iOS' \
+  CODE_SIGNING_ALLOWED=NO build
+```
+
+构建 macOS：
+
+```bash
+xcodebuild -project 成为小说家吧.xcodeproj \
+  -scheme 成为小说家吧 -configuration Release \
+  -destination 'platform=macOS' \
+  CODE_SIGNING_ALLOWED=NO build
+```
+
+真机运行需要在 Xcode 中配置签名 Team。免费 Apple ID 的个人 Team 可直接安装到自己的 iPad，但签名 7 天过期；TestFlight 需要付费 Apple Developer Program。
+
+## 构建
+
+需要 Xcode 27+（项目使用 Xcode 的 JSON `.xcproj` 格式）。
+
+```bash
+open 成为小说家吧.xcodeproj
+```
+
+选择 `成为小说家吧` scheme，并选择 iPhone / iPad 模拟器、真机或 My Mac 运行。
+
+### 依赖
+
+- **llama.cpp XCFramework**：已生成在 `Packages/LlamaBridge/Artifacts/llama.xcframework`（含 iOS 真机、iOS 模拟器与 macOS 切片）。如果该目录被清理，运行 `Scripts/fetch-llama.sh` 重新生成。
+- **翻译模型**（可选，运行时也可导入）：运行 `Scripts/fetch-model.sh`，或从 [IndexTeam/Index-Translate-2B-GGUF](https://huggingface.co/IndexTeam/Index-Translate-2B-GGUF) 下载 `Index-Translate-2B.IQ4_XS.gguf` 并放入 `成为小说家吧/Resources/Models/`。
+
+模型约 1.23 GB，权重不纳入 git。
+
+## 翻译实现
+
+应用通过 `Packages/LlamaBridge` 调用 llama.cpp C API，在设备本地加载 GGUF。优先使用 Metal 推理；模拟器使用 CPU。提示词遵循 Index-Translate 的 instTrans 约束格式，并将术语表注入为硬性约束。翻译智能体先扫描全章术语、补全本书私有表，再以约一页为一个单元，按配置的上下文窗口动态携带前文翻译；译文按段落渲染并按单元缓存，在宽屏上按页提供左右对照。
+
+## 声明
+
+栞是非官方客户端，与株式会社ヒナプロジェクト / 小説家になろう没有隶属关系。所有作品信息、标题、简介与正文的权利归各作者所有。请支持作者与官方平台。本地模型生成的译文可能存在误差，请以原文为准。
+
+## 代码许可
+
+本仓库目前未附加开源许可证；未经作者明确许可，不自动授予复制、分发或再许可权利。第三方组件与模型许可如下。
+
+## 第三方许可
+
+- llama.cpp — MIT
+- Index-Translate 2B — Apache 2.0（模型权重单独分发）
+- 小説家になろう公开 API 与页面 — 依官方使用条款

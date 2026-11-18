@@ -1,0 +1,20 @@
+# Third-party notices
+
+## llama.cpp
+MIT License. Copyright (c) 2023-2026 The ggml authors.
+https://github.com/ggml-org/llama.cpp
+Full license: `Licenses/llama.cpp-MIT.txt`.
+
+The prebuilt `llama.xcframework` in `Packages/LlamaBridge/Artifacts` is an unmodified
+build of llama.cpp b12477.
+
+## Index-Translate
+The Index-Translate model family is released by Bilibili Index under the
+Apache License 2.0. Model weights are not included in this repository.
+https://github.com/bilibili/Index-Translate
+Full license: `Licenses/Apache-2.0.txt`.
+
+## 小説家になろう
+Novel metadata is accessed through the public Narou API and public pages.
+All novel content remains the property of the respective authors.
+This project is not affiliated with HinaProject Inc.
