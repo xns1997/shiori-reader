@@ -46,6 +46,11 @@ final class GlossaryStore {
             AppErrorReporter.shared.report(error, context: "术语表目录创建失败")
         }
         loadStores()
+        var repaired = false
+        for code in Array(privateTerms.keys) {
+            repaired = deduplicatePrivateTerms(for: code) || repaired
+        }
+        if repaired { scheduleSave() }
     }
 
     // MARK: Reads
@@ -110,6 +115,7 @@ final class GlossaryStore {
     func mergeAgentTerms(_ suggestions: [GlossarySuggestion],
                          novelCode: String) -> (added: Int, updated: Int) {
         let code = key(novelCode)
+        _ = deduplicatePrivateTerms(for: code)
         let applicable = publicTerms + (privateTerms[code] ?? [])
         var seen = Set<String>()
         var added = 0
@@ -120,10 +126,10 @@ final class GlossaryStore {
             let source = suggestion.source.trimmingCharacters(in: .whitespacesAndNewlines)
             let target = suggestion.target.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !source.isEmpty, !target.isEmpty else { continue }
-            let sourceKey = source.lowercased()
+            let sourceKey = normalizedSource(source)
             guard seen.insert(sourceKey).inserted else { continue }
 
-            let matches = applicable.filter { $0.source.lowercased() == sourceKey }
+            let matches = applicable.filter { normalizedSource($0.source) == sourceKey }
             if matches.contains(where: { $0.isEnabled && !$0.target.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
                 continue
             }
@@ -133,7 +139,7 @@ final class GlossaryStore {
             }
             if var list = privateTerms[code],
                let index = list.firstIndex(where: {
-                   $0.source.lowercased() == sourceKey
+                   normalizedSource($0.source) == sourceKey
                        && $0.target.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                }),
                list[index].isEnabled {
@@ -159,13 +165,16 @@ final class GlossaryStore {
             added += 1
             dirty = true
         }
-        if dirty { scheduleSave() }
+        if dirty {
+            _ = deduplicatePrivateTerms(for: code)
+            scheduleSave()
+        }
         return (added, updated)
     }
 
     func duplicateCount(novelCode: String?) -> Int {
         let terms = novelCode.map { privateTerms[key($0)] ?? [] } ?? publicTerms
-        return Dictionary(grouping: terms, by: { $0.source.lowercased() })
+        return Dictionary(grouping: terms, by: { normalizedSource($0.source) })
             .filter { $0.value.count > 1 }
             .count
     }
@@ -205,7 +214,9 @@ final class GlossaryStore {
         term.createdAt = .now
         term.updatedAt = .now
         if let code = term.novelCode {
-            privateTerms[code, default: []].append(term)
+            let normalizedCode = key(code)
+            privateTerms[normalizedCode, default: []].append(term)
+            _ = deduplicatePrivateTerms(for: normalizedCode)
         } else {
             publicTerms.append(term)
         }
@@ -221,7 +232,9 @@ final class GlossaryStore {
 
         remove(old.term)
         if let code = updated.novelCode {
-            privateTerms[code, default: []].append(updated)
+            let normalizedCode = key(code)
+            privateTerms[normalizedCode, default: []].append(updated)
+            _ = deduplicatePrivateTerms(for: normalizedCode)
         } else {
             publicTerms.append(updated)
         }
@@ -267,13 +280,14 @@ final class GlossaryStore {
                         novelCode: String?,
                         origin: GlossaryOrigin = .automatic) -> Int {
         let bookCode = novelCode.map(key)
+        if let bookCode { _ = deduplicatePrivateTerms(for: bookCode) }
         let existingTerms = bookCode.flatMap { privateTerms[$0] } ?? publicTerms
-        var existing = Set(existingTerms.map { $0.source.lowercased() })
+        var existing = Set(existingTerms.map { normalizedSource($0.source) })
         var added = 0
         for suggestion in suggestions where suggestion.included {
             let source = suggestion.source.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !source.isEmpty else { continue }
-            let duplicateKey = source.lowercased()
+            let duplicateKey = normalizedSource(source)
             guard existing.insert(duplicateKey).inserted else { continue }
             let term = GlossaryTerm(
                 novelCode: bookCode,
@@ -289,6 +303,7 @@ final class GlossaryStore {
             }
             added += 1
         }
+        if let bookCode { _ = deduplicatePrivateTerms(for: bookCode) }
         if added > 0 { scheduleSave() }
         return added
     }
@@ -466,9 +481,68 @@ final class GlossaryStore {
         AppFiles.safeCode(code)
     }
 
+    @discardableResult
+    private func deduplicatePrivateTerms(for code: String) -> Bool {
+        guard let terms = privateTerms[code], terms.count > 1 else { return false }
+        var result: [GlossaryTerm] = []
+        var positions: [String: Int] = [:]
+
+        func score(_ term: GlossaryTerm) -> Int {
+            var value = term.isEnabled ? 1 : 0
+            if !term.target.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                value += 2
+            }
+            return value
+        }
+
+        for candidate in terms {
+            let sourceKey = normalizedSource(candidate.source)
+            guard let position = positions[sourceKey] else {
+                positions[sourceKey] = result.count
+                result.append(candidate)
+                continue
+            }
+
+            let current = result[position]
+            let preferred: (winner: GlossaryTerm, loser: GlossaryTerm)
+            if score(candidate) > score(current) {
+                preferred = (candidate, current)
+            } else {
+                preferred = (current, candidate)
+            }
+
+            var winner = preferred.winner
+            winner.source = winner.source
+                .split(whereSeparator: \.isWhitespace)
+                .joined(separator: " ")
+            if winner.target.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                winner.target = preferred.loser.target
+            }
+            if winner.note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                winner.note = preferred.loser.note
+            }
+            winner.createdAt = min(winner.createdAt, preferred.loser.createdAt)
+            winner.updatedAt = max(winner.updatedAt, preferred.loser.updatedAt)
+            result[position] = winner
+        }
+
+        guard result != terms else { return false }
+        privateTerms[code] = result
+        return true
+    }
+
+    private func normalizedSource(_ source: String) -> String {
+        source
+            .split(whereSeparator: \.isWhitespace)
+            .joined(separator: " ")
+            .lowercased()
+    }
+
     private func normalized(_ term: GlossaryTerm) -> GlossaryTerm {
         var term = term
-        term.source = term.source.trimmingCharacters(in: .whitespacesAndNewlines)
+        term.source = term.source
+            .split(whereSeparator: \.isWhitespace)
+            .joined(separator: " ")
         term.target = term.target.trimmingCharacters(in: .whitespacesAndNewlines)
         term.note = term.note.trimmingCharacters(in: .whitespacesAndNewlines)
         if let code = term.novelCode {
@@ -492,8 +566,8 @@ final class GlossaryStore {
     private func remove(_ term: GlossaryTerm) {
         if term.novelCode == nil {
             publicTerms.removeAll { $0.id == term.id }
-        } else {
-            let code = key(term.novelCode!)
+        } else if let novelCode = term.novelCode {
+            let code = key(novelCode)
             privateTerms[code]?.removeAll { $0.id == term.id }
             if privateTerms[code]?.isEmpty == true {
                 privateTerms.removeValue(forKey: code)

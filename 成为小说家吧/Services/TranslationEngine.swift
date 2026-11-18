@@ -283,6 +283,37 @@ enum TranslationPlanner {
         """
     }
 
+    static func termExtractionPrompt(text: String,
+                                     novelTitle: String,
+                                     language: TranslationLanguage) -> String {
+        """
+        请从下面的日文小说《\(novelTitle)》片段中提取所有需要统一译名的名词和固定表达，并直接给出\(language.promptName)译名与简短说明。
+
+        【需要提取】
+        1. 人名：日式、中式、西式姓名、姓氏、昵称、别名。
+        2. 地名、国家、组织、种族、职业、称号。
+        3. 技能、魔法、物品、装备、设定词、计量单位。
+        4. 拟声词、拟态词、口癖、反复出现的固定表达。
+        5. 其他名词，包括普通名词、复合名词和反复出现的固定表达；每一项都要给出自然中文译名。
+
+        【不要提取】
+        代词、助词、动词、形容词、普通寒暄、一次性修饰语，以及没有固定译名需求的普通句子。
+
+        【输出格式】
+        每行只输出一条，使用竖线分成三列：
+        原文|译名|说明
+
+        示例格式（不要照抄示例内容）：
+        John Stone|约翰斯通|人名
+
+        说明使用简短中文类型，例如：人名、地名、组织、称号、技能、拟声词。
+        如果没有合适译名，译名列留空；不要输出编号、标题、Markdown、解释或额外文字。
+
+        【原文】
+        \(text.trimmingCharacters(in: .whitespacesAndNewlines))
+        """
+    }
+
     static func termDecisionPrompt(entries: [(source: String, context: String)],
                                    language: TranslationLanguage,
                                    novelTitle: String) -> String {
@@ -301,7 +332,7 @@ enum TranslationPlanner {
         2. 人名：\(language == .english ? "按日文读音转写成自然英文拼写，不要保留汉字或假名" : "汉字姓名保留汉字，片假名姓名按常见读音音译")；不要按字面意思翻译姓名。同一人物的全名、简称、别名要统一到最常用的称呼。
         3. 称号、亲属称谓和身份词按上下文选择：例如「父」根据说话人和场合可译成父亲、父王或父皇；「兄」可译成哥哥、兄长或王兄；「殿下」「陛下」保留身份层级。
         4. 组织、技能和设定词可意译，但必须符合当前世界观，不要创造原文没有的设定。
-        5. 普通日常名词不要当成专有术语；只保留在本书中反复出现、需要统一译名的词。
+        5. 输入中的每一项都必须给出译名；普通名词按上下文译成自然中文，不要省略任何一行，也不要输出原文或解释。
 
         【术语与上下文】
         \(blocks)
@@ -315,18 +346,37 @@ enum TranslationPlanner {
 
     static func looksLikeTerm(_ raw: String) -> Bool {
         let text = trimTermQuotes(raw)
-        guard text.count >= 2, text.count <= 14 else { return false }
+        guard text.count >= 1, text.count <= 60 else { return false }
         guard !HeuristicTermExtractor.stopWords.contains(text) else { return false }
-        guard !agentStopWords.contains(text) else { return false }
-        let forbidden = CharacterSet(charactersIn: "。！？!?、，,；;：:「」『』（）() \u{3000}\n\r\t")
+        guard !agentStopWords.contains(text.lowercased()) else { return false }
+        // Do not forbid ASCII spaces here: Western names and terms use them
+        // ("John Stone"). Sentence punctuation is still rejected.
+        let forbidden = CharacterSet(charactersIn: "。！？!?、，,；;：:「」『』（）()\u{3000}\n\r\t")
         guard text.rangeOfCharacter(from: forbidden) == nil else { return false }
-        // Require a kanji or katakana character. Hiragana-only strings are
-        // overwhelmingly grammar words ("です", "ように"), not glossary terms.
-        return text.unicodeScalars.contains { scalar in
+
+        let hasKanaOrKanji = text.unicodeScalars.contains { scalar in
             (0x30A0...0x30FF).contains(scalar.value)
                 || (0x3400...0x9FFF).contains(scalar.value)
                 || (0xF900...0xFAFF).contains(scalar.value)
         }
+        let hasLatin = text.unicodeScalars.contains { scalar in
+            (0x41...0x5A).contains(scalar.value) || (0x61...0x7A).contains(scalar.value)
+        }
+        guard hasKanaOrKanji || hasLatin else { return false }
+
+        if hasLatin, !hasKanaOrKanji {
+            // Western names and terms may contain spaces, hyphens, apostrophes
+            // and middle dots. Reject sentence-like strings.
+            let allowedLatin = CharacterSet(charactersIn: " -'’・.")
+            guard text.unicodeScalars.allSatisfy({
+                (0x41...0x5A).contains($0.value)
+                    || (0x61...0x7A).contains($0.value)
+                    || (0x30...0x39).contains($0.value)
+                    || allowedLatin.contains($0)
+            }) else { return false }
+            guard text.rangeOfCharacter(from: .letters) != nil else { return false }
+        }
+        return true
     }
 
     /// Everyday words the translation model should handle on its own. A
@@ -340,23 +390,32 @@ enum TranslationPlanner {
         "テーブル", "椅子", "ドア", "窓", "ペン", "紙", "コップ", "皿",
         "学生", "高校生", "女子高生", "男子高生", "中学", "高校", "大学",
         "会社", "店", "駅", "電車", "バス", "車", "部屋", "家",
+        "the", "and", "of", "to", "in", "a", "an", "is", "are", "was", "were",
+        "he", "she", "they", "his", "her", "their", "this", "that", "these", "those",
     ]
 
     static func looksLikeProperName(_ raw: String) -> Bool {
         let text = trimTermQuotes(raw)
-        guard text.count >= 1, text.count <= 12 else { return false }
+        guard text.count >= 1, text.count <= 48 else { return false }
         guard !HeuristicTermExtractor.stopWords.contains(text) else { return false }
-        guard !agentStopWords.contains(text) else { return false }
-        let forbidden = CharacterSet(charactersIn: "。！？!?、，,；;：:「」『』（）() \u{3000}\n\r\t")
+        guard !agentStopWords.contains(text.lowercased()) else { return false }
+        // ASCII spaces are part of Western full names.
+        let forbidden = CharacterSet(charactersIn: "。！？!?、，,；;：:「」『』（）()\u{3000}\n\r\t")
         guard text.rangeOfCharacter(from: forbidden) == nil else { return false }
-        // Person names can be kanji or katakana, optionally separated by a
-        // middle dot. Hiragana-only strings are almost always grammar words.
+        // Person names can be kanji, katakana, or Western Latin names,
+        // optionally separated by a middle dot or spaces.
         return text.unicodeScalars.allSatisfy { scalar in
             (0x3400...0x9FFF).contains(scalar.value)
                 || (0xF900...0xFAFF).contains(scalar.value)
                 || (0x30A0...0x30FF).contains(scalar.value)
+                || (0x41...0x5A).contains(scalar.value)
+                || (0x61...0x7A).contains(scalar.value)
                 || scalar.value == 0x30FB // ・
                 || scalar.value == 0x3005 // 々
+                || scalar.value == 0x20   // space
+                || scalar.value == 0x27   // '
+                || scalar.value == 0x2D   // -
+                || scalar.value == 0x2019 // ’
         }
     }
 
@@ -405,8 +464,43 @@ enum TranslationPlanner {
         1. 保持原有顺序，每行只输出一个译名，行数与输入相同。
         2. 只输出译名，不要编号、不要解释、不要保留日文原词。
         3. 人名：\(language == .english ? "按日文读音转写为自然英文拼写，不保留汉字或假名" : "汉字姓名保留汉字，片假名姓名音译")，不按字面翻译；称号和亲属称谓保留身份关系。
-        4. 组织、技能和设定词可意译；普通日常名词不要造术语。
+        4. 组织、技能和设定词可意译；普通名词也必须给出自然中文译名，不要省略任何一行。
         """
+    }
+
+    static func parseExtractedTerms(_ output: String) -> [GlossarySuggestion] {
+        let cleaned = output
+            .replacingOccurrences(of: "```", with: "")
+            .components(separatedBy: .newlines)
+        var result: [GlossarySuggestion] = []
+        var seen = Set<String>()
+
+        for rawLine in cleaned {
+            var line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !line.isEmpty else { continue }
+            line = line.replacingOccurrences(
+                of: #"^\s*(?:[-•·*]|\d+[.)、．])\s*"#,
+                with: "",
+                options: .regularExpression
+            )
+            let columns = line.split(separator: "|", maxSplits: 2, omittingEmptySubsequences: false)
+            guard columns.count >= 2 else { continue }
+            let source = String(columns[0]).trimmingCharacters(in: .whitespacesAndNewlines)
+            let target = String(columns[1]).trimmingCharacters(in: .whitespacesAndNewlines)
+            let note = columns.count > 2
+                ? String(columns[2]).trimmingCharacters(in: .whitespacesAndNewlines)
+                : ""
+            guard !source.isEmpty, source.count <= 60 else { continue }
+            let key = source.lowercased()
+            guard seen.insert(key).inserted else { continue }
+            result.append(GlossarySuggestion(
+                source: source,
+                target: target,
+                note: note.isEmpty ? "智能体从原文提取" : note
+            ))
+            if result.count >= 200 { break }
+        }
+        return result
     }
 
     static func parseTermTranslations(_ output: String, expected: Int) -> [String] {

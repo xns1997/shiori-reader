@@ -321,15 +321,49 @@ final class TranslationCoordinator {
                 }
             }
 
-            for suggestion in HeuristicTermExtractor.extract(from: fullText, limit: 64) {
+            for suggestion in HeuristicTermExtractor.extract(from: fullText, limit: 96) {
                 addCandidate(suggestion)
             }
 
-            // The full chapter has already been scanned by the deterministic
-            // extractor. Do not ask the small translation model to summarize
-            // terminology: on 2B translation models that prompt tends to echo
-            // the source instead of returning terms. The model is used next to
-            // resolve missing names with surrounding context.
+            // Let the model inspect the chapter in bounded chunks as well.
+            // The parser only accepts explicit `source|target|note` rows, so
+            // an echoing or malformed model response simply falls back to the
+            // deterministic candidates.
+            activity = .readingForTerms
+            progress = 0.12
+            var extractionStart = fullText.startIndex
+            var extractionChunk = 0
+            while extractionStart < fullText.endIndex, extractionChunk < 4 {
+                try ensureAgentActive(serial)
+                let extractionEnd = fullText.index(
+                    extractionStart,
+                    offsetBy: 6_000,
+                    limitedBy: fullText.endIndex
+                ) ?? fullText.endIndex
+                let extractionText = String(fullText[extractionStart..<extractionEnd])
+                let prompt = TranslationPlanner.termExtractionPrompt(
+                    text: extractionText,
+                    novelTitle: novel.title,
+                    language: language
+                )
+                do {
+                    let output = try await backend.generate(prompt: prompt, maxTokens: 1_200)
+                    try ensureAgentActive(serial)
+                    for suggestion in TranslationPlanner.parseExtractedTerms(output) {
+                        addCandidate(suggestion)
+                    }
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    // Terminology extraction is best-effort. A malformed
+                    // response must not prevent the chapter translation.
+                }
+                extractionStart = extractionEnd
+                extractionChunk += 1
+                progress = 0.12 + 0.16 * Double(extractionChunk) / 4
+                progressText = "全文扫描 · 第 \(extractionChunk) 段"
+            }
+
             progress = 0.32
             progressText = "全文扫描完成，查询术语…"
 
@@ -412,15 +446,42 @@ final class TranslationCoordinator {
                     progressText = "补全术语 \(simpleStart) / \(stillUnresolved.count)"
                 }
 
+                // If a batch response broke the line contract, retry the
+                // remaining terms one by one. Single-term prompts are much more
+                // reliable with small translation models.
+                let remaining = stillUnresolved.filter {
+                    $0.target.isEmpty && resolvedTargets[$0.source] == nil
+                }
+                for candidate in remaining.prefix(16) {
+                    try ensureAgentActive(serial)
+                    let prompt = TranslationPlanner.termTranslationPrompt(
+                        terms: [candidate.source],
+                        language: language,
+                        novelTitle: novel.title
+                    )
+                    if let output = try? await backend.generate(prompt: prompt, maxTokens: 160),
+                       let target = TranslationPlanner.parseTermTranslations(output, expected: 1).first {
+                        let cleaned = TranslationPlanner.normalizeTermTarget(target)
+                        if TranslationPlanner.isUsableTermTarget(cleaned, source: candidate.source) {
+                            resolvedTargets[candidate.source] = cleaned
+                        }
+                    }
+                }
+
                 var suggestions: [GlossarySuggestion] = []
                 for var candidate in missing {
+                    let typeNote = candidate.note
                     if candidate.target.isEmpty {
                         candidate.target = resolvedTargets[candidate.source] ?? ""
-                        candidate.note = "智能体确定译名"
+                        if typeNote.isEmpty {
+                            candidate.note = "智能体确定译名"
+                        }
                     }
                     if candidate.target.isEmpty, isKanjiOnly(candidate.source) {
                         candidate.target = candidate.source
-                        candidate.note = "智能体保留汉字，待校对"
+                        candidate.note = typeNote.isEmpty
+                            ? "智能体保留汉字，待校对"
+                            : "\(typeNote)；保留汉字，待校对"
                     }
                     candidate.target = TranslationPlanner.normalizeTermTarget(candidate.target)
                     guard TranslationPlanner.isUsableTermTarget(candidate.target, source: candidate.source) else {
@@ -714,17 +775,44 @@ enum HeuristicTermExtractor {
 
     static func extract(from text: String, limit: Int = 20) -> [GlossarySuggestion] {
         let katakana = extractKatakana(from: text)
+        let kanjiNouns = extractKanjiNouns(from: text)
+        let onomatopoeia = extractOnomatopoeia(from: text)
         let quoted = extractQuoted(from: text)
         let known = extractKnownFantasyTerms(from: text)
         let names = extractKanjiNames(from: text)
-        let nameSet = Set(names)
+        let latinNames = extractLatinNames(from: text)
+        let places = extractPlaceNames(from: text)
+        let foreignNames = katakana.filter {
+            $0.contains("・") && $0.split(separator: "・").count >= 2
+        }
+        let nameSet = Set(names + latinNames + foreignNames)
+        let knownSet = Set(known)
+
+        var kind: [String: String] = [:]
+        func classify(_ words: [String], as note: String) {
+            for word in words where kind[word] == nil {
+                kind[word] = note
+            }
+        }
+        classify(names + latinNames + foreignNames, as: "人名")
+        classify(places, as: "地名/组织")
+        classify(onomatopoeia, as: "拟声词/拟态词")
+        classify(known, as: "设定术语")
+        classify(katakana, as: "片假名术语")
+        classify(kanjiNouns, as: "名词")
+        classify(quoted, as: "引用词")
 
         var counts: [String: Int] = [:]
         var order: [String] = []
-        for word in katakana + quoted + known + names {
-            guard !stopWords.contains(word) else { continue }
-            guard word.count >= 1, word.count <= 18 else { continue }
-            if word.count < 2, !nameSet.contains(word) { continue }
+        for word in names + latinNames + places + onomatopoeia + known + katakana + kanjiNouns + quoted {
+            if stopWords.contains(word), !knownSet.contains(word), !nameSet.contains(word) {
+                continue
+            }
+            guard !latinStopWords.contains(word.lowercased()) else { continue }
+            guard word.count >= 1, word.count <= 48 else { continue }
+            if word.count < 2, !nameSet.contains(word), !singleKanjiContentNouns.contains(word) {
+                continue
+            }
             if counts[word] == nil { order.append(word) }
             counts[word, default: 0] += 1
         }
@@ -742,9 +830,7 @@ enum HeuristicTermExtractor {
             GlossarySuggestion(
                 source: source,
                 target: "",
-                note: nameSet.contains(source)
-                    ? "规则扫描：疑似人名，请补充译名"
-                    : "规则扫描建议，请补充译名"
+                note: kind[source] ?? "名词/术语"
             )
         }
     }
@@ -758,6 +844,7 @@ enum HeuristicTermExtractor {
             #"([一-龥]{1,4})(?:殿下|陛下|王子|王女|公爵|侯爵|伯爵|子爵|男爵|卿)"#,
             #"([ァ-ヶー・]{2,16})(?:殿下|陛下|王子|王女|公爵|侯爵|伯爵|子爵|男爵|卿)"#,
             #"([一-龥]{1,4})(?:は|が|も)(?:微|提|首|目|指|口|手|足|顔|声|笑|黙|頷|立|歩|見|言|呟|尋|答|思|話|呼)"#,
+            #"([ァ-ヶー・]{2,16})(?:は|が|も)(?:微|提|首|目|指|口|手|足|顔|声|笑|黙|頷|立|歩|見|言|呟|尋|答|思|話|呼)"#,
             #"([一-龥]{1,4})の(?:指摘|微笑|目|声|顔|手|言葉|提案|隣|家|名前|態度|表情)"#,
             #"(?:私|僕|俺|わたし|ぼく|おれ)(?:は|、|は、)?([一-龥]{1,4})(?:です|だ|。|、|という)"#,
             #"([一-龥]{2,4})という"#,
@@ -781,11 +868,106 @@ enum HeuristicTermExtractor {
         return result
     }
 
-    private static func extractKatakana(from text: String) -> [String] {
-        guard let regex = try? NSRegularExpression(pattern: #"[ァ-ヶー]{3,18}"#) else { return [] }
+    private static let latinStopWords: Set<String> = [
+        "the", "and", "of", "to", "in", "a", "an", "is", "are", "was", "were",
+        "he", "she", "they", "his", "her", "their", "this", "that", "these",
+        "those", "chapter", "novel", "story",
+    ]
+
+    /// Western names in Japanese web novels are often written in Latin
+    /// characters (John Stone, Alice). Capture capitalized one-to-three-word
+    /// sequences; the validator below rejects sentence-like strings.
+    private static func extractLatinNames(from text: String) -> [String] {
+        // ICU's \b treats Japanese letters as word characters, so a name
+        // followed immediately by は/が would otherwise be cut to its first
+        // token. Use Latin-only boundaries instead.
+        let pattern = #"(?<![A-Za-z])([A-Z][a-zA-Z'’-]+(?:\s+[A-Z][a-zA-Z'’-]+){0,2})(?![A-Za-z])"#
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
         let ns = text as NSString
         return regex.matches(in: text, range: NSRange(location: 0, length: ns.length)).compactMap {
+            guard $0.numberOfRanges > 1 else { return nil }
+            let candidate = ns.substring(with: $0.range(at: 1))
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard candidate.count >= 2, candidate.count <= 48 else { return nil }
+            guard !latinStopWords.contains(candidate.lowercased()) else { return nil }
+            return candidate
+        }
+    }
+
+    private static func extractPlaceNames(from text: String) -> [String] {
+        let suffixes = "王国|帝国|共和国|国|市|町|村|島|山|川|湖|海|城|塔|森|街|都|領|宮|神殿|教会|大陸|学院|学園|騎士団|商会"
+        let patterns = [
+            #"[一-龥々]{2,12}(?:\#(suffixes))"#,
+            #"[ァ-ヶー・]{2,20}(?:\#(suffixes))"#,
+        ]
+        var result: [String] = []
+        for pattern in patterns {
+            guard let regex = try? NSRegularExpression(pattern: pattern) else { continue }
+            let ns = text as NSString
+            for match in regex.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
+                let candidate = ns.substring(with: match.range)
+                if !stopWords.contains(candidate) { result.append(candidate) }
+            }
+        }
+        return result
+    }
+
+    private static let singleKanjiContentNouns: Set<String> = [
+        "剣", "刀", "槍", "盾", "弓", "矢", "鎧", "城", "街", "森",
+        "海", "山", "川", "島", "門", "塔", "壁", "道", "村", "町",
+        "国", "王", "神", "魔", "竜", "狼", "猫", "犬", "馬", "鳥",
+        "魚", "花", "木", "石", "水", "火", "風", "土", "光", "闇",
+        "空", "星", "月", "日", "夜", "朝", "昼", "声", "手", "目",
+        "顔", "心", "血", "涙", "夢", "死", "生", "愛", "罪", "罰",
+    ]
+
+    private static func extractKanjiNouns(from text: String) -> [String] {
+        guard let regex = try? NSRegularExpression(pattern: #"[一-龥々]{2,10}"#) else { return [] }
+        let ns = text as NSString
+        var result: [String] = regex.matches(in: text, range: NSRange(location: 0, length: ns.length)).compactMap {
             let word = ns.substring(with: $0.range)
+            guard !stopWords.contains(word) else { return nil }
+            return word
+        }
+        // Include a curated set of standalone single-kanji content nouns
+        // (剣, 城, 森...), while avoiding characters inside compounds.
+        if let single = try? NSRegularExpression(
+            pattern: #"(?<![一-龥々])([一-龥々])(?![一-龥々])"#
+        ) {
+            for match in single.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
+                let word = ns.substring(with: match.range(at: 1))
+                if singleKanjiContentNouns.contains(word) {
+                    result.append(word)
+                }
+            }
+        }
+        return result
+    }
+
+    private static func extractOnomatopoeia(from text: String) -> [String] {
+        let patterns = [
+            #"([ァ-ヶ]{2,4})\1"#,
+            #"([ぁ-ん]{2,4})\1"#,
+        ]
+        var result: [String] = []
+        for pattern in patterns {
+            guard let regex = try? NSRegularExpression(pattern: pattern) else { continue }
+            let ns = text as NSString
+            for match in regex.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
+                result.append(ns.substring(with: match.range))
+            }
+        }
+        return result
+    }
+
+    private static func extractKatakana(from text: String) -> [String] {
+        // Include the middle dot so names such as ジョン・ストーン stay whole.
+        guard let regex = try? NSRegularExpression(pattern: #"[ァ-ヶー・]{2,30}"#) else { return [] }
+        let ns = text as NSString
+        return regex.matches(in: text, range: NSRange(location: 0, length: ns.length)).compactMap {
+            var word = ns.substring(with: $0.range)
+            word = word.trimmingCharacters(in: CharacterSet(charactersIn: "・"))
+            guard !word.isEmpty else { return nil }
             // Skip sound effects and sentence fragments made only of prolonged marks.
             if word.allSatisfy({ "ァィゥェォャュョー".contains($0) }) { return nil }
             return word
