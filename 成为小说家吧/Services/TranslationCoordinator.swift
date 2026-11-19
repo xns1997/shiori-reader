@@ -383,89 +383,77 @@ final class TranslationCoordinator {
 
                 let unresolved = missing.filter { $0.target.isEmpty }
                 var resolvedTargets: [String: String] = [:]
-                var batchStart = 0
-                while batchStart < unresolved.count {
-                    try ensureAgentActive(serial)
-                    let end = min(batchStart + 8, unresolved.count)
-                    let batch = Array(unresolved[batchStart..<end])
-                    let entries = batch.map { candidate in
-                        (source: candidate.source,
-                         context: contextSnippet(for: candidate.source, in: fullText))
+
+                // Resolve one term per request. Batch responses from the small
+                // translation model frequently break line alignment, which
+                // silently assigns one term's translation to another.
+                func acceptableTarget(_ target: String, for candidate: AgentTerm) -> Bool {
+                    guard TranslationPlanner.isUsableTermTarget(target, source: candidate.source) else {
+                        return false
                     }
-                    let prompt = TranslationPlanner.termDecisionPrompt(
-                        entries: entries,
+                    let lengthLimit = max(4, candidate.source.count * 2)
+                    guard target.count <= lengthLimit else { return false }
+                    guard target == candidate.source else { return true }
+                    // A kanji-only name or title can legitimately stay unchanged.
+                    // For ordinary nouns/places an echoed source is a failed
+                    // translation, not a glossary entry.
+                    return candidate.note.contains("人名") || candidate.note.contains("称号")
+                }
+
+                for (index, candidate) in unresolved.enumerated() {
+                    try ensureAgentActive(serial)
+
+                    if let known = TranslationPlanner.knownAgentTermTarget(candidate.source) {
+                        resolvedTargets[candidate.source] = known
+                        progress = 0.36 + 0.10 * (Double(index + 1) / Double(max(1, unresolved.count)))
+                        progressText = "补全术语 \(index + 1) / \(unresolved.count)"
+                        continue
+                    }
+
+                    // Short type-aware translation first; contextual decision
+                    // only when it fails. This avoids the small model turning
+                    // a generic noun into a free-form phrase.
+                    let translationPrompt = TranslationPlanner.termTranslationPrompt(
+                        entries: [(source: candidate.source, note: candidate.note)],
                         language: language,
                         novelTitle: novel.title
                     )
-                    if let output = try? await backend.generate(prompt: prompt, maxTokens: 500) {
+                    do {
+                        let output = try await backend.generate(prompt: translationPrompt, maxTokens: 180)
                         try ensureAgentActive(serial)
-                        let targets = TranslationPlanner.parseTermTranslations(output, expected: batch.count)
-                        if targets.count == batch.count {
-                            for (candidate, target) in zip(batch, targets) {
+                        if let target = TranslationPlanner.parseSingleTermTranslation(output) {
+                            let cleaned = TranslationPlanner.normalizeTermTarget(target)
+                            if acceptableTarget(cleaned, for: candidate) {
+                                resolvedTargets[candidate.source] = cleaned
+                            }
+                        }
+                    } catch {
+                        try ensureAgentActive(serial)
+                    }
+
+                    if resolvedTargets[candidate.source] == nil {
+                        let context = contextSnippet(for: candidate.source, in: fullText)
+                        let decision = TranslationPlanner.termDecisionPrompt(
+                            entries: [(source: candidate.source, context: context, note: candidate.note)],
+                            language: language,
+                            novelTitle: novel.title
+                        )
+                        do {
+                            let output = try await backend.generate(prompt: decision, maxTokens: 200)
+                            try ensureAgentActive(serial)
+                            if let target = TranslationPlanner.parseSingleTermTranslation(output) {
                                 let cleaned = TranslationPlanner.normalizeTermTarget(target)
-                                if TranslationPlanner.isUsableTermTarget(cleaned, source: candidate.source) {
+                                if acceptableTarget(cleaned, for: candidate) {
                                     resolvedTargets[candidate.source] = cleaned
                                 }
                             }
+                        } catch {
+                            try ensureAgentActive(serial)
                         }
-                    } else {
-                        try ensureAgentActive(serial)
                     }
-                    batchStart = end
-                    progress = 0.36 + 0.10 * (Double(batchStart) / Double(max(1, unresolved.count)))
-                    progressText = "补全术语 \(batchStart) / \(unresolved.count)"
-                }
 
-                let stillUnresolved = missing.filter {
-                    $0.target.isEmpty && resolvedTargets[$0.source] == nil
-                }
-                var simpleStart = 0
-                while simpleStart < stillUnresolved.count {
-                    try ensureAgentActive(serial)
-                    let end = min(simpleStart + 8, stillUnresolved.count)
-                    let batch = Array(stillUnresolved[simpleStart..<end])
-                    let prompt = TranslationPlanner.termTranslationPrompt(
-                        terms: batch.map(\.source),
-                        language: language,
-                        novelTitle: novel.title
-                    )
-                    if let output = try? await backend.generate(prompt: prompt, maxTokens: 400) {
-                        try ensureAgentActive(serial)
-                        let targets = TranslationPlanner.parseTermTranslations(output, expected: batch.count)
-                        if targets.count == batch.count {
-                            for (candidate, target) in zip(batch, targets) {
-                                let cleaned = TranslationPlanner.normalizeTermTarget(target)
-                                if TranslationPlanner.isUsableTermTarget(cleaned, source: candidate.source) {
-                                    resolvedTargets[candidate.source] = cleaned
-                                }
-                            }
-                        }
-                    }
-                    simpleStart = end
-                    progress = min(0.47, 0.46 + 0.01 * (Double(simpleStart) / Double(max(1, stillUnresolved.count))))
-                    progressText = "补全术语 \(simpleStart) / \(stillUnresolved.count)"
-                }
-
-                // If a batch response broke the line contract, retry the
-                // remaining terms one by one. Single-term prompts are much more
-                // reliable with small translation models.
-                let remaining = stillUnresolved.filter {
-                    $0.target.isEmpty && resolvedTargets[$0.source] == nil
-                }
-                for candidate in remaining.prefix(16) {
-                    try ensureAgentActive(serial)
-                    let prompt = TranslationPlanner.termTranslationPrompt(
-                        terms: [candidate.source],
-                        language: language,
-                        novelTitle: novel.title
-                    )
-                    if let output = try? await backend.generate(prompt: prompt, maxTokens: 160),
-                       let target = TranslationPlanner.parseTermTranslations(output, expected: 1).first {
-                        let cleaned = TranslationPlanner.normalizeTermTarget(target)
-                        if TranslationPlanner.isUsableTermTarget(cleaned, source: candidate.source) {
-                            resolvedTargets[candidate.source] = cleaned
-                        }
-                    }
+                    progress = 0.36 + 0.10 * (Double(index + 1) / Double(max(1, unresolved.count)))
+                    progressText = "补全术语 \(index + 1) / \(unresolved.count)"
                 }
 
                 var suggestions: [GlossarySuggestion] = []
@@ -477,7 +465,9 @@ final class TranslationCoordinator {
                             candidate.note = "智能体确定译名"
                         }
                     }
-                    if candidate.target.isEmpty, isKanjiOnly(candidate.source) {
+                    if candidate.target.isEmpty,
+                       isKanjiOnly(candidate.source),
+                       typeNote.contains("人名") {
                         candidate.target = candidate.source
                         candidate.note = typeNote.isEmpty
                             ? "智能体保留汉字，待校对"
@@ -497,6 +487,28 @@ final class TranslationCoordinator {
                         note: candidate.note
                     ))
                 }
+                // Add short-name aliases for titled names so honorific forms
+                // (梨花さま / 玉葉さま) can reuse the same canonical target.
+                var aliases: [GlossarySuggestion] = []
+                for suggestion in suggestions {
+                    guard suggestion.note.contains("人名"),
+                          suggestion.source.hasSuffix("妃"),
+                          suggestion.source.count > 2,
+                          !suggestion.target.isEmpty else { continue }
+                    let base = String(suggestion.source.dropLast())
+                    guard base.count >= 2 else { continue }
+                    // Alias the honorific forms, never the bare stem: the
+                    // stem is a substring of the canonical name and would
+                    // otherwise produce 梨花妃妃 during glossary enforcement.
+                    for honorific in ["さま", "様", "さん"] where fullText.contains(base + honorific) {
+                        aliases.append(GlossarySuggestion(
+                            source: base + honorific,
+                            target: suggestion.target,
+                            note: "人名别名"
+                        ))
+                    }
+                }
+                suggestions.append(contentsOf: aliases)
                 let merged = glossaryStore.mergeAgentTerms(suggestions, novelCode: novel.code)
                 addedTerms = merged.added + merged.updated
                 if addedTerms > 0 { glossaryStore.saveNow() }
@@ -518,10 +530,12 @@ final class TranslationCoordinator {
             for (unitIndex, chunk) in unitsPlan.enumerated() {
                 try ensureAgentActive(serial)
                 let context = precedingContext(from: units)
+                let unitSource = chunk.pieces.map(\.text).joined(separator: "\n")
+                let unitGlossary = promptGlossary.filter { unitSource.contains($0.key) }
                 var outputs = try await translateUnitOutputs(
                     chunk,
                     language: language,
-                    glossary: promptGlossary,
+                    glossary: unitGlossary,
                     novel: novel,
                     precedingContext: context
                 )
@@ -535,7 +549,7 @@ final class TranslationCoordinator {
                     outputs = try await translateUnitOutputs(
                         chunk,
                         language: language,
-                        glossary: promptGlossary,
+                        glossary: unitGlossary,
                         novel: novel,
                         precedingContext: ""
                     )
@@ -545,7 +559,7 @@ final class TranslationCoordinator {
                 var orderedIndexes: [Int] = []
                 for (piece, output) in zip(chunk.pieces, outputs) {
                     let normalized = TranslationPlanner.normalizeTargetText(output)
-                    let cleaned = TranslationPlanner.enforceGlossary(normalized, glossary: promptGlossary)
+                    let cleaned = TranslationPlanner.enforceGlossary(normalized, glossary: unitGlossary)
                         .trimmingCharacters(in: .whitespacesAndNewlines)
                     guard !cleaned.isEmpty else { continue }
                     if unitTargets[piece.paragraphIndex] == nil {
@@ -715,7 +729,7 @@ final class TranslationCoordinator {
         progressText = "正在由本地模型建议译名…"
         do {
             let prompt = TranslationPlanner.termTranslationPrompt(
-                terms: suggestions.map(\.source),
+                entries: suggestions.map { (source: $0.source, note: $0.note) },
                 language: language,
                 novelTitle: novel.title
             )
@@ -771,6 +785,20 @@ enum HeuristicTermExtractor {
         "頭", "首", "腕", "足", "胸", "心", "夜", "朝", "昼", "今", "前", "後",
         "中", "上", "下", "外", "内", "間", "方", "人", "物", "事", "者", "全員",
         "彼", "彼女", "僕", "俺", "私", "わたし", "ぼく", "おれ", "あなた", "君",
+        "御",
+    ]
+
+    private static let commonNounWords: [String] = [
+        "好奇心", "人生", "理由", "可能性", "現在", "仕事", "頭痛", "用事",
+        "汁物", "医者", "医師", "仲裁", "最高権力者", "噂話", "花", "部屋", "翡翠",
+        "建物", "給金", "宮内", "宮廷", "個室", "下級妃嬪", "洗濯物", "洗濯籠",
+    ]
+
+    private static let roleWords: [String] = [
+        "皇帝", "皇后", "妃", "下妃", "妃嬪", "女官", "宦官", "下女", "侍女",
+        "殿下", "陛下", "王子", "王女", "公爵", "侯爵", "伯爵", "子爵", "男爵",
+        "卿", "勇者", "魔王", "聖女", "冒険者", "騎士", "将軍", "貴族", "平民", "奴隷",
+        "上妃", "中妃", "下級妃", "正妃", "側妃", "姫", "医者", "医師",
     ]
 
     static func extract(from text: String, limit: Int = 20) -> [GlossarySuggestion] {
@@ -794,6 +822,8 @@ enum HeuristicTermExtractor {
                 kind[word] = note
             }
         }
+        classify(roleWords.filter { text.contains($0) }, as: "称号/身份")
+        classify(commonNounWords.filter { text.contains($0) }, as: "名词")
         classify(names + latinNames + foreignNames, as: "人名")
         classify(places, as: "地名/组织")
         classify(onomatopoeia, as: "拟声词/拟态词")
@@ -815,6 +845,15 @@ enum HeuristicTermExtractor {
             }
             if counts[word] == nil { order.append(word) }
             counts[word, default: 0] += 1
+        }
+
+        let importantKinds: Set<String> = [
+            "人名", "地名/组织", "称号/身份", "设定术语", "拟声词/拟态词",
+        ]
+        order = order.filter { word in
+            if counts[word, default: 0] >= 2 { return true }
+            guard let kind = kind[word] else { return false }
+            return importantKinds.contains(kind)
         }
 
         let ranked = order
@@ -842,12 +881,14 @@ enum HeuristicTermExtractor {
             #"([一-龥]{1,4})(?:さん|君|ちゃん|様|殿|先輩|後輩|先生|師匠)"#,
             #"([ァ-ヶー・]{2,16})(?:さん|君|ちゃん|様|殿|先輩|後輩|先生|師匠)"#,
             #"([一-龥]{1,4})(?:殿下|陛下|王子|王女|公爵|侯爵|伯爵|子爵|男爵|卿)"#,
+            #"([一-龥]{2,3}妃)"#,
+            #"(小[一-龥]{1,3})(?=[はがをにもの、。！？「」『』\s]|$)"#,
+            #"(([一-龥々])\2)"#,
             #"([ァ-ヶー・]{2,16})(?:殿下|陛下|王子|王女|公爵|侯爵|伯爵|子爵|男爵|卿)"#,
             #"([一-龥]{1,4})(?:は|が|も)(?:微|提|首|目|指|口|手|足|顔|声|笑|黙|頷|立|歩|見|言|呟|尋|答|思|話|呼)"#,
             #"([ァ-ヶー・]{2,16})(?:は|が|も)(?:微|提|首|目|指|口|手|足|顔|声|笑|黙|頷|立|歩|見|言|呟|尋|答|思|話|呼)"#,
             #"([一-龥]{1,4})の(?:指摘|微笑|目|声|顔|手|言葉|提案|隣|家|名前|態度|表情)"#,
             #"(?:私|僕|俺|わたし|ぼく|おれ)(?:は|、|は、)?([一-龥]{1,4})(?:です|だ|。|、|という)"#,
-            #"([一-龥]{2,4})という"#,
             #"([一-龥ァ-ヶー]{1,8}(?:・[一-龥ァ-ヶー]{1,8})+)"#,
             #"(?:と|、)([一-龥]{2,5})(?:は|が)?(?:言|呟|叫|笑|思|尋|答)"#,
             #"(?:と|、)([ァ-ヶー・]{2,12})(?:は|が)?(?:言|呟|叫|笑|思|尋|答)"#,
@@ -862,6 +903,16 @@ enum HeuristicTermExtractor {
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !candidate.isEmpty, candidate.count <= 12 else { continue }
                 guard !stopWords.contains(candidate) else { continue }
+                if candidate.hasSuffix("妃"),
+                   candidate.count > 2,
+                   ["母", "上", "中", "下", "正", "側"].contains(where: { candidate.hasPrefix($0) }) {
+                    continue
+                }
+                if candidate.hasPrefix("小"),
+                   candidate.count == 2,
+                   ["小走", "小説", "小物"].contains(candidate) {
+                    continue
+                }
                 result.append(candidate)
             }
         }
@@ -897,7 +948,7 @@ enum HeuristicTermExtractor {
     private static func extractPlaceNames(from text: String) -> [String] {
         let suffixes = "王国|帝国|共和国|国|市|町|村|島|山|川|湖|海|城|塔|森|街|都|領|宮|神殿|教会|大陸|学院|学園|騎士団|商会"
         let patterns = [
-            #"[一-龥々]{2,12}(?:\#(suffixes))"#,
+            #"[一-龥々]{1,12}(?:\#(suffixes))"#,
             #"[ァ-ヶー・]{2,20}(?:\#(suffixes))"#,
         ]
         var result: [String] = []
@@ -922,7 +973,10 @@ enum HeuristicTermExtractor {
     ]
 
     private static func extractKanjiNouns(from text: String) -> [String] {
-        guard let regex = try? NSRegularExpression(pattern: #"[一-龥々]{2,10}"#) else { return [] }
+        // Only take a kanji run when it is followed by a noun particle or
+        // sentence boundary. This drops verb stems such as 見上/出会 and
+        // accidental compounds such as 女官合.
+        guard let regex = try? NSRegularExpression(pattern: #"[一-龥々]{2,10}(?=[はがをにへとのもでだき、。！？「」『』\s]|$)"#) else { return [] }
         let ns = text as NSString
         var result: [String] = regex.matches(in: text, range: NSRange(location: 0, length: ns.length)).compactMap {
             let word = ns.substring(with: $0.range)
@@ -954,7 +1008,13 @@ enum HeuristicTermExtractor {
             guard let regex = try? NSRegularExpression(pattern: pattern) else { continue }
             let ns = text as NSString
             for match in regex.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
-                result.append(ns.substring(with: match.range))
+                let range = match.range
+                let before = range.location > 0 ? ns.substring(with: NSRange(location: range.location - 1, length: 1)) : ""
+                let afterLocation = range.location + range.length
+                let after = afterLocation < ns.length ? ns.substring(with: NSRange(location: afterLocation, length: 1)) : ""
+                // （マオマオ）is furigana, not an onomatopoeia.
+                if ["（", "("].contains(before), ["）", ")"].contains(after) { continue }
+                result.append(ns.substring(with: range))
             }
         }
         return result
@@ -989,6 +1049,7 @@ enum HeuristicTermExtractor {
 
     private static let knownTerms = [
         "魔王", "勇者", "聖女", "聖騎士", "冒険者", "ギルド", "迷宮", "ダンジョン",
+        "婚活", "女狩", "薬屋", "御手付", "乳幼児", "連続死",
         "魔法", "魔術", "魔力", "精霊", "竜", "ドラゴン", "帝国", "王国", "教会",
         "王太子", "令嬢", "貴族", "平民", "奴隷", "転生", "転移", "召喚",
         "スキル", "ステータス", "レベル", "経験値", "アイテムボックス", "固有スキル",
