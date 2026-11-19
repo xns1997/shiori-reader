@@ -4,7 +4,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-DEST_DIR="$ROOT/成为小说家吧/Resources/Models"
+DEST_DIR="$ROOT/Shiori/Resources/Models"
 DEST="$DEST_DIR/Index-Translate-2B.Q4_K_M.gguf"
 URL="https://huggingface.co/IndexTeam/Index-Translate-2B-GGUF/resolve/main/Index-Translate-2B.Q4_K_M.gguf"
 

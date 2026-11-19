@@ -1,0 +1,303 @@
+import SwiftUI
+
+struct BookshelfView: View {
+    @Environment(AppEnvironment.self) private var app
+    @State private var filter: ReadingStatus?
+    @State private var sort: ShelfSort = .recent
+    @State private var localQuery = ""
+    @State private var pendingRemoval: ShelfBook?
+
+    private var books: [ShelfBook] {
+        var result = app.library.sortedBooks(status: filter, sort: sort)
+        let query = localQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !query.isEmpty {
+            result = result.filter {
+                $0.novel.title.localizedCaseInsensitiveContains(query)
+                    || $0.novel.author.localizedCaseInsensitiveContains(query)
+            }
+        }
+        return result
+    }
+
+    private let columns = [GridItem(.adaptive(minimum: 126, maximum: 176), spacing: 16, alignment: .top)]
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 22) {
+                header
+                PaperSearchField(text: $localQuery, prompt: "在书架中查找")
+                filterBar
+                if books.isEmpty {
+                    emptyState
+                } else {
+                    LazyVGrid(columns: columns, alignment: .leading, spacing: 24) {
+                        ForEach(books) { book in
+                            ShelfBookCard(book: book) {
+                                app.continueReading(book)
+                            }
+                            .contextMenu {
+                                Button {
+                                    app.continueReading(book)
+                                } label: {
+                                    Label("继续阅读", systemImage: "book")
+                                }
+                                Button {
+                                    app.openReader(novel: book.novel, chapterIndex: 1, pageIndex: 0)
+                                } label: {
+                                    Label("从头开始", systemImage: "arrow.counterclockwise")
+                                }
+                                Divider()
+                                Menu("阅读状态") {
+                                    ForEach(ReadingStatus.allCases) { status in
+                                        Button {
+                                            app.library.setStatus(status, code: book.novel.code)
+                                        } label: {
+                                            Label(status.label, systemImage: status.symbol)
+                                        }
+                                    }
+                                }
+                                Button {
+                                    app.library.togglePinned(code: book.novel.code)
+                                } label: {
+                                    Label(book.isPinned ? "取消置顶" : "置顶", systemImage: "pin")
+                                }
+                                Divider()
+                                Button(role: .destructive) {
+                                    pendingRemoval = book
+                                } label: {
+                                    Label("移出书架", systemImage: "trash")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 24)
+            .padding(.top, 18)
+            .pageBottomInset()
+            .contentColumn(maxWidth: 1120)
+        }
+        .pageScrollIndicators()
+        .background(PaperBackdrop())
+        .bambooCorner()
+        .confirmationDialog(
+            "移出书架？",
+            isPresented: Binding(
+                get: { pendingRemoval != nil },
+                set: { if !$0 { pendingRemoval = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("移出书架", role: .destructive) {
+                if let book = pendingRemoval {
+                    app.library.remove(code: book.novel.code)
+                    app.showToast("已从书架移除", symbol: "books.vertical")
+                }
+                pendingRemoval = nil
+            }
+            Button("取消", role: .cancel) { pendingRemoval = nil }
+        } message: {
+            Text("阅读进度会一并移除；已缓存章节仍保留在设备上。")
+        }
+    }
+
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 13) {
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 7) {
+                    Text("我的书架")
+                        .font(Typo.display(32))
+                        .foregroundStyle(Palette.ink)
+                        .tracking(-0.4)
+                }
+                Spacer()
+                Menu {
+                    Picker("排序", selection: $sort) {
+                        ForEach(ShelfSort.allCases) { item in
+                            Text(item.label).tag(item)
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "arrow.up.arrow.down")
+                            .font(.system(size: 11, weight: .semibold))
+                        Text(sort.label)
+                            .font(.system(size: 11))
+                    }
+                    .foregroundStyle(Palette.inkSecondary)
+                    .padding(.horizontal, 8)
+                    .frame(height: 28)
+                    .contentShape(Rectangle())
+                }
+                .iconMenuStyle()
+                .macHoverRow(cornerRadius: 8)
+                .help("书架排序")
+                .accessibilityLabel("书架排序")
+            }
+
+            HStack(spacing: 14) {
+                Text("\(app.library.count) 本藏书")
+                Text("·")
+                Text("\(app.library.readingCount) 本在读")
+                Text("·")
+                Text("\(app.library.completedCount) 本读完")
+            }
+            .font(.system(size: 11, weight: .medium))
+            .foregroundStyle(Palette.inkTertiary)
+        }
+        .padding(.top, 10)
+    }
+
+    private var filterBar: some View {
+        ScrollView(.horizontal) {
+            HStack(alignment: .bottom, spacing: 22) {
+                filterTab(nil, title: "全部", count: app.library.count)
+                ForEach(ReadingStatus.allCases) { status in
+                    let count = app.library.books.filter { $0.status == status }.count
+                    if count > 0 || filter == status {
+                        filterTab(status, title: status.label, count: count)
+                    }
+                }
+            }
+            .padding(.horizontal, 1)
+        }
+        .pageScrollIndicators()
+        .padding(.bottom, 1)
+        .overlay(alignment: .bottom) { Hairline() }
+    }
+
+    private func filterTab(_ status: ReadingStatus?, title: String, count: Int) -> some View {
+        Button {
+            withAnimation(.easeOut(duration: 0.18)) { filter = status }
+        } label: {
+            VStack(spacing: 5) {
+                HStack(spacing: 4) {
+                    Text(title)
+                        .font(.system(size: 12, weight: filter == status ? .semibold : .medium))
+                    Text("\(count)")
+                        .font(.system(size: 11, weight: .medium, design: .rounded))
+                        .opacity(0.65)
+                }
+                .foregroundStyle(filter == status ? Palette.vermilion : Palette.inkSecondary)
+                Rectangle()
+                    .fill(filter == status ? Palette.vermilion : Color.clear)
+                    .frame(height: 1.2)
+            }
+            .fixedSize(horizontal: true, vertical: false)
+            .frame(minHeight: 36)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .macHoverRow(cornerRadius: 8)
+    }
+
+    private var emptyState: some View {
+        EmptyStateView(
+            symbol: localQuery.isEmpty ? "books.vertical" : "magnifyingglass",
+            title: localQuery.isEmpty ? "书架还是空的" : "没有匹配的书",
+            message: localQuery.isEmpty
+                ? "在搜索或首页找到喜欢的作品，加入书架后，阅读进度会一直留在这里。"
+                : "换一个关键词，或看看其他阅读状态。"
+        ) {
+            if localQuery.isEmpty {
+                Button {
+                    app.openSearch()
+                } label: {
+                    Label("去搜索作品", systemImage: "magnifyingglass")
+                }
+                .buttonStyle(PrimaryButtonStyle())
+            } else {
+                Button("清除搜索") { localQuery = "" }
+                    .buttonStyle(SecondaryButtonStyle())
+            }
+        }
+        .padding(.top, 40)
+    }
+}
+
+private struct ShelfBookCard: View {
+    let book: ShelfBook
+    let onContinue: () -> Void
+    @Environment(AppEnvironment.self) private var app
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            NavigationLink(value: book.novel) {
+                ZStack(alignment: .topTrailing) {
+                    BookCover(
+                        title: book.novel.title,
+                        author: book.novel.author,
+                        code: book.novel.code,
+                        progress: book.progress > 0 ? book.progress : nil
+                    )
+                    if book.isPinned {
+                        Image(systemName: "pin.fill")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(Palette.cream)
+                            .frame(width: 20, height: 20)
+                            .background(Circle().fill(Palette.vermilionFill.opacity(0.9)))
+                            .padding(6)
+                            .accessibilityLabel("已置顶")
+                    }
+                }
+            }
+            .buttonStyle(PressableStyle(scale: 0.975))
+
+            // A hairline shelf under each book object.
+            Rectangle()
+                .fill(
+                    LinearGradient(
+                        colors: [Palette.lineStrong.opacity(0.12), Palette.lineStrong.opacity(0.55), Palette.lineStrong.opacity(0.10)],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    )
+                )
+                .frame(height: 0.7)
+                .padding(.top, 1)
+
+            VStack(alignment: .leading, spacing: 5) {
+                NavigationLink(value: book.novel) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(book.novel.title)
+                            .font(Typo.bookTitle(14))
+                            .foregroundStyle(Palette.ink)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                            .frame(minHeight: 34, alignment: .top)
+                        HStack(spacing: 5) {
+                            Text(book.status.label)
+                                .foregroundStyle(Palette.vermilion)
+                            Text("·")
+                            Text(book.currentChapterLabel)
+                                .lineLimit(1)
+                            if book.progress > 0 {
+                                Text("·")
+                                Text("\(Int(book.progress * 100))%")
+                            }
+                        }
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(Palette.inkSecondary)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(PressableStyle(scale: 0.995, dim: 0.9))
+
+                Button(action: onContinue) {
+                    HStack(spacing: 4) {
+                        Text(book.progress > 0 ? "继续阅读" : "开始阅读")
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 11, weight: .semibold))
+                    }
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(Palette.vermilion)
+                    .frame(minHeight: 26, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(PressableStyle(scale: 0.97, dim: 0.8))
+                .accessibilityLabel("\(book.progress > 0 ? "继续阅读" : "开始阅读")《\(book.novel.title)》")
+            }
+        }
+        .macHoverCard(cornerRadius: 10)
+    }
+}

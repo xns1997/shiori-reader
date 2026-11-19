@@ -158,6 +158,10 @@ public final class LlamaRunner: @unchecked Sendable {
         guard let memory = llama_get_memory(context) else {
             throw LlamaError.contextCreation
         }
+        // Prefix reuse was evaluated and dropped: this model family has
+        // recurrent (gated delta net) layers whose state cannot be truncated
+        // mid-stream (partial seq_rm returns false), and seq_cp asserts on
+        // its non-full KV buffer. A full clear is the only safe reset.
         llama_memory_clear(memory, true)
 
         // Tokenize. `parse_special` lets ChatML markers become their control tokens.

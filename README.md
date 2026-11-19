@@ -129,7 +129,7 @@ struct ChapterTranslation: Codable {
 - `ProcessInfo.thermalState`：正常 / 偏热 / 严重 / 临界
 - `isLowPowerModeEnabled`：低电量模式
 
-正常状态下，生成和预处理使用除 UI 保留核之外的全部逻辑核心；低电量模式收敛到性能核，严重热压力下进一步降到性能核减一，临界状态下只保留少量线程并插入 1.2 秒冷却。batch 大小按设备规模在 128 / 256 / 512 间选择，token 循环每 32 个 token 检查一次热状态。实现见 [InferenceScheduler.swift](成为小说家吧/Services/InferenceScheduler.swift) 与 [LlamaBridge.swift](Packages/LlamaBridge/Sources/LlamaBridge/LlamaBridge.swift)。
+正常状态下，生成和预处理使用除 UI 保留核之外的全部逻辑核心；低电量模式收敛到性能核，严重热压力下进一步降到性能核减一，临界状态下只保留少量线程并插入 1.2 秒冷却。batch 大小按设备规模在 128 / 256 / 512 间选择，token 循环每 32 个 token 检查一次热状态。实现见 [InferenceScheduler.swift](Shiori/Services/InferenceScheduler.swift) 与 [LlamaBridge.swift](Packages/LlamaBridge/Sources/LlamaBridge/LlamaBridge.swift)。
 
 ## 异常处理
 
@@ -141,7 +141,7 @@ struct ChapterTranslation: Codable {
 - 模型目录读取、移除、下载校验和暂存清理错误均有独立处理，模型文件损坏时会回到可重试状态。
 - 移除 `fatalError`、`try!`、`as!` 等崩溃路径，并清理解析器中的强制范围转换。
 
-核心实现：[AppErrorReporter.swift](成为小说家吧/App/AppErrorReporter.swift)、[AppFiles.swift](成为小说家吧/Services/AppFiles.swift)、[ContentStores.swift](成为小说家吧/Services/ContentStores.swift)。
+核心实现：[AppErrorReporter.swift](Shiori/App/AppErrorReporter.swift)、[AppFiles.swift](Shiori/Services/AppFiles.swift)、[ContentStores.swift](Shiori/Services/ContentStores.swift)。
 
 ## 数据存储与模型下载
 
@@ -187,7 +187,7 @@ struct ChapterTranslation: Codable {
 ## 项目结构
 
 ```text
-成为小说家吧/
+Shiori/
   App/          应用入口、根导航、全局错误报告
   Design/       设计系统、排版、材质、按钮与自适应布局
   Features/     Home / Reader / Discover / Shelf / Novel / Glossary / Settings
@@ -213,8 +213,8 @@ Screenshots/    README 截图
 
 ```bash
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
-xcodebuild -project 成为小说家吧.xcodeproj \
-  -scheme 成为小说家吧 -configuration Release \
+xcodebuild -project Shiori.xcodeproj \
+  -scheme Shiori -configuration Release \
   -destination 'generic/platform=iOS' \
   CODE_SIGNING_ALLOWED=NO build
 ```
@@ -222,8 +222,8 @@ xcodebuild -project 成为小说家吧.xcodeproj \
 构建 macOS：
 
 ```bash
-xcodebuild -project 成为小说家吧.xcodeproj \
-  -scheme 成为小说家吧 -configuration Release \
+xcodebuild -project Shiori.xcodeproj \
+  -scheme Shiori -configuration Release \
   -destination 'platform=macOS' \
   CODE_SIGNING_ALLOWED=NO build
 ```
@@ -235,15 +235,15 @@ xcodebuild -project 成为小说家吧.xcodeproj \
 需要 Xcode 27+（项目使用 Xcode 的 JSON `.xcproj` 格式）。
 
 ```bash
-open 成为小说家吧.xcodeproj
+open Shiori.xcodeproj
 ```
 
-选择 `成为小说家吧` scheme，并选择 iPhone / iPad 模拟器、真机或 My Mac 运行。
+选择 `Shiori` scheme，并选择 iPhone / iPad 模拟器、真机或 My Mac 运行。
 
 ### 依赖
 
 - **llama.cpp XCFramework**：已生成在 `Packages/LlamaBridge/Artifacts/llama.xcframework`（含 iOS 真机、iOS 模拟器与 macOS 切片）。如果该目录被清理，运行 `Scripts/fetch-llama.sh` 重新生成。
-- **翻译模型**（可选，运行时也可导入）：运行 `Scripts/fetch-model.sh`，或从 [IndexTeam/Index-Translate-2B-GGUF](https://huggingface.co/IndexTeam/Index-Translate-2B-GGUF) 下载 `Index-Translate-2B.Q4_K_M.gguf` 并放入 `成为小说家吧/Resources/Models/`。
+- **翻译模型**（可选，运行时也可导入）：运行 `Scripts/fetch-model.sh`，或从 [IndexTeam/Index-Translate-2B-GGUF](https://huggingface.co/IndexTeam/Index-Translate-2B-GGUF) 下载 `Index-Translate-2B.Q4_K_M.gguf` 并放入 `Shiori/Resources/Models/`。
 
 模型约 1.31 GB，权重不纳入 git。
 
