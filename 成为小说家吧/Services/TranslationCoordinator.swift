@@ -46,11 +46,7 @@ final class TranslationCoordinator {
     private var generationSerial = 0
 
     private static var defaultContextLength: Int {
-        #if os(macOS)
-        16_384
-        #else
-        8_192
-        #endif
+        DeviceAssessment.current().recommendedContextLength
     }
 
     var contextLength: Int = UserDefaults.standard.object(forKey: "translation.contextLength") as? Int ?? TranslationCoordinator.defaultContextLength {

@@ -48,6 +48,8 @@ final class ModelStore {
     private let supportDirectory: URL
     private var fileDownload: ModelFileDownloadTask?
     private var userCancelledDownload = false
+    private var storageAbortError: Error?
+    private static let downloadStorageReserve: Int64 = 256 * 1024 * 1024
 
     static let huggingFaceURL = URL(string: "https://huggingface.co/IndexTeam/Index-Translate-2B-GGUF")!
     static let expectedDownloadBytes: Int64 = 1_312_164_352
@@ -183,6 +185,7 @@ final class ModelStore {
     func downloadDefaultModel() async {
         guard model?.name != preferredName, !downloadState.isActive else { return }
         userCancelledDownload = false
+        storageAbortError = nil
         importError = nil
 
         guard hasEnoughFreeSpace() else {
@@ -239,15 +242,11 @@ final class ModelStore {
                 backgroundIdentifier: "app.shiori.narou.model.\(source.rawValue)"
             ) { [weak self] received, expected in
                 Task { @MainActor [weak self] in
-                    guard let self else { return }
-                    switch self.downloadState {
-                    case .preparing(let current) where current == source:
-                        self.downloadState = .downloading(source, received: received, expected: expected)
-                    case .downloading(let current, _, _) where current == source:
-                        self.downloadState = .downloading(source, received: received, expected: expected)
-                    default:
-                        break
-                    }
+                    self?.handleDownloadProgress(
+                        source: source,
+                        received: received,
+                        expected: expected
+                    )
                 }
             }
             fileDownload = task
@@ -270,6 +269,10 @@ final class ModelStore {
                 return
             } catch {
                 fileDownload = nil
+                if let storageAbortError {
+                    downloadState = .failed(storageAbortError.localizedDescription)
+                    return
+                }
                 if userCancelledDownload || isCancellation(error) {
                     downloadState = .cancelled
                     return
@@ -282,6 +285,37 @@ final class ModelStore {
             downloadState = .cancelled
         } else {
             downloadState = .failed(failures.joined(separator: "\n"))
+        }
+    }
+
+    private func handleDownloadProgress(source: ModelDownloadSource,
+                                        received: Int64,
+                                        expected: Int64) {
+        guard storageAbortError == nil, !userCancelledDownload else { return }
+
+        // URLSession writes into the app container's temp directory. Keep a
+        // reserve for the remaining bytes plus system/app headroom; otherwise
+        // a nearly full device can fail halfway through a 1.3 GB transfer.
+        let expectedBytes = expected > 0 ? expected : Self.expectedDownloadBytes
+        let remaining = max(0, expectedBytes - received)
+        let available = availableCapacityBytes()
+        if available > 0, available < remaining + Self.downloadStorageReserve {
+            storageAbortError = ModelDownloadError.insufficientSpace(
+                required: remaining + Self.downloadStorageReserve,
+                available: available
+            )
+            fileDownload?.cancel()
+            downloadState = .failed(storageAbortError!.localizedDescription)
+            return
+        }
+
+        switch downloadState {
+        case .preparing(let current) where current == source:
+            downloadState = .downloading(source, received: received, expected: expectedBytes)
+        case .downloading(let current, _, _) where current == source:
+            downloadState = .downloading(source, received: received, expected: expectedBytes)
+        default:
+            break
         }
     }
 
@@ -406,7 +440,7 @@ final class ModelStore {
     private func hasEnoughFreeSpace() -> Bool {
         let available = availableCapacityBytes()
         guard available > 0 else { return true }
-        return available > Self.expectedDownloadBytes + 128 * 1024 * 1024
+        return available > Self.expectedDownloadBytes + Self.downloadStorageReserve
     }
 
     private func availableCapacityBytes() -> Int64 {

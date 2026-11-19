@@ -493,11 +493,13 @@ struct ModelSettingsView: View {
     @State private var showImporter = false
     @State private var showRemoveConfirmation = false
     @State private var importError: String?
+    @State private var deviceAssessment = DeviceAssessment.current()
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 26) {
                 modelCard
+                deviceAssessmentCard
                 if let model = app.modelStore.model, model.name == app.modelStore.preferredName {
                     installedCard(model)
                 } else {
@@ -516,6 +518,9 @@ struct ModelSettingsView: View {
         #if os(iOS)
         .inlineNavigationTitle()
         #endif
+        .onAppear {
+            deviceAssessment = DeviceAssessment.current()
+        }
         .fileImporter(
             isPresented: $showImporter,
             allowedContentTypes: [.gguf],
@@ -558,6 +563,64 @@ struct ModelSettingsView: View {
             await app.modelStore.downloadDefaultModel()
         }
         #endif
+    }
+
+    private var deviceAssessmentCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("设备评估")
+                    .font(Typo.section(17))
+                    .foregroundStyle(Palette.ink)
+                Spacer()
+                Button {
+                    deviceAssessment = DeviceAssessment.current()
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Palette.inkTertiary)
+                        .frame(width: 28, height: 28)
+                }
+                .buttonStyle(.plain)
+                .help("重新评估")
+            }
+            PageRule()
+            HStack(alignment: .top, spacing: 18) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(deviceAssessment.performanceTier.label)
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(Palette.ink)
+                    Text("\(deviceAssessment.memoryGB) GB 内存 · \(deviceAssessment.totalCores) 核")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(Palette.inkSecondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(deviceAssessment.canDownloadModel ? "可安装 Q4_K_M" : "存储不足")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(deviceAssessment.canDownloadModel ? Palette.moss : Palette.vermilion)
+                    Text("可用 \(formattedStorage(deviceAssessment.availableStorageBytes))")
+                        .font(.system(size: 10.5, design: .rounded))
+                        .foregroundStyle(Palette.inkTertiary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.top, 2)
+            Text("建议上下文 \(deviceAssessment.recommendedContextLength) · 自动缓存 \(deviceAssessment.recommendedCacheLimitMB) MB")
+                .font(.system(size: 10.5))
+                .foregroundStyle(Palette.inkTertiary)
+            if !deviceAssessment.canDownloadModel {
+                Text("当前可用空间不足；下载需要约 \(formattedStorage(DeviceAssessment.modelDownloadBytes + DeviceAssessment.downloadHeadroomBytes))，请先清理存储。")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(Palette.vermilion)
+                    .lineSpacing(2)
+            }
+        }
+        .padding(.vertical, 10)
+        .overlay(alignment: .bottom) { PageRule() }
+    }
+
+    private func formattedStorage(_ bytes: Int64) -> String {
+        ByteCountFormatter.string(fromByteCount: max(0, bytes), countStyle: .file)
     }
 
     private var modelCard: some View {

@@ -3,7 +3,9 @@ import Foundation
 
 enum CachePolicy {
     static let limitMBKey = "cache.automaticLimitMB"
-    static let defaultLimitMB = 256
+    static var defaultLimitMB: Int {
+        DeviceAssessment.current().recommendedCacheLimitMB
+    }
     static let allowedLimits = [128, 256, 512]
 
     static var limitMB: Int {

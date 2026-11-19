@@ -149,6 +149,7 @@ struct ChapterTranslation: Codable {
 
 - **用户数据**（`Application Support/Shiori`，随设备备份）：`library.json`、公共 / 本书私有术语表、阅读进度等。
 - **离线章节**（`Application Support/Shiori/Offline`，不进入 iCloud 备份）：自动缓存与手动“缓存全本”的章节、`chapter-pins.json`。放在这里是为了让用户主动离线保存的内容不会被系统清理 `Caches` 时一并清掉。
+- **设备评估**：读取 CPU 性能核/能效核、内存、可用存储、热状态和低电量模式；默认上下文长度与缓存上限按设备档位选择。
 - **模型**（不进入 iCloud 备份）：约 1.31 GB。macOS 放在 `~/Documents/Models`，方便同一份 GGUF 给其他工具使用；iOS / iPadOS 放在 `Application Support/Shiori/Models`，这是 App 自管数据的官方位置。移动设备删除 App 时，系统会连同该容器一起删除导入或下载的模型；macOS 的 `~/Documents/Models` 属于用户文件，卸载 App 不会自动删除。
 - **可清理缓存**（`Library/Caches/Shiori`，不备份）：译文、TOC、模型下载暂存等可重新生成的缓存。
 - 旧版本的章节 / 译文 / TOC 会在升级后自动迁移到对应目录；macOS 旧模型会从 Application Support 迁移到 `~/Documents/Models`。原 `glossary.json` 拆分后保留为 `glossary.migrated.json`。
@@ -176,6 +177,8 @@ struct ChapterTranslation: Codable {
 - 下载过程显示来源、字节进度和百分比；完成后检查 `GGUF` 文件头与 HTTP 文件长度，再移动到平台对应的模型目录。
 - 下载前检查可用空间（约 1.5 GB 余量要求），建议使用 Wi-Fi。
 - 使用后台 URLSession 下载；取消或网络中断时保存 resume data，下次下载尝试断点续传；后台已完成但尚未安装的暂存文件会在下次启动时校验并直接安装。
+- 下载开始前和下载过程中持续检查可用存储；剩余空间不足以容纳剩余字节和 256 MB 余量时立即中止，保留断点数据并提示清理空间，避免写到一半占满设备。
+- 设备评估会在启动和进入模型页时读取 CPU 拓扑、内存、可用存储与低电量/热状态；首次运行时据此选择安全的上下文长度和自动缓存上限，不覆盖用户手动设置。
 
 | 模型设置 |
 | --- |
