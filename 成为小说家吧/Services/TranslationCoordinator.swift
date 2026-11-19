@@ -209,25 +209,45 @@ final class TranslationCoordinator {
         max(2, min(10, contextLength / 2_000))
     }
 
-    private func precedingContext(from units: [TranslationUnit]) -> String {
+    /// Selects a small context set by term overlap, then recency. Pure
+    /// recency can carry an unrelated scene into the current page; pure
+    /// retrieval loses discourse flow. The score combines both.
+    private func precedingContext(from units: [TranslationUnit],
+                                  currentText: String,
+                                  glossary: [String: String]) -> String {
         guard !units.isEmpty else { return "" }
         let characterBudget = max(1_400, Int(Double(contextLength) * 0.5))
-        var selected: [(source: String, target: String)] = []
+        let currentKeys = glossary.keys.filter { currentText.contains($0) }
+
+        let scored = units.enumerated().map { offset, unit -> (offset: Int, unit: TranslationUnit, score: Double) in
+            let overlap = currentKeys.reduce(0) { count, key in
+                count + (unit.source.contains(key) ? 1 : 0)
+            }
+            let recency = Double(offset + 1) / Double(units.count)
+            return (offset, unit, Double(overlap) * 10 + recency)
+        }
+        .sorted { $0.score > $1.score }
+
+        var selected: [(offset: Int, unit: TranslationUnit)] = []
         var used = 0
-        for unit in units.reversed() {
-            let source = unit.source.trimmingCharacters(in: .whitespacesAndNewlines)
+        for item in scored {
+            let source = item.unit.source.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !source.isEmpty else { continue }
-            let target = unit.target.trimmingCharacters(in: .whitespacesAndNewlines)
+            let target = item.unit.target.trimmingCharacters(in: .whitespacesAndNewlines)
             let weight = source.count + target.count
-            if !selected.isEmpty, used + weight > characterBudget { break }
-            selected.append((source, target))
+            if !selected.isEmpty, used + weight > characterBudget { continue }
+            selected.append((item.offset, item.unit))
             used += weight
             if selected.count >= contextUnitLimit { break }
         }
-        return selected.reversed().map { pair in
-            var block = "【原文】\(pair.source)"
-            if !pair.target.isEmpty {
-                block += "\n【译文】\(pair.target)"
+        selected.sort { $0.offset < $1.offset }
+
+        return selected.map { item in
+            let source = item.unit.source.trimmingCharacters(in: .whitespacesAndNewlines)
+            var block = "【原文】\(source)"
+            let target = item.unit.target.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !target.isEmpty {
+                block += "\n【译文】\(target)"
             }
             return block
         }.joined(separator: "\n\n")
@@ -258,6 +278,14 @@ final class TranslationCoordinator {
         var target: String
         var note: String
         var frequency: Int
+    }
+
+    /// Glossaries should carry names, places, titles and domain terms, not
+    /// every common noun. Generic nouns must recur in the chapter to qualify.
+    private func shouldAutoGlossarize(_ term: AgentTerm) -> Bool {
+        let importantKinds = ["人名", "地名", "组织", "称号", "身份", "设定", "拟声", "片假名"]
+        if importantKinds.contains(where: { term.note.contains($0) }) { return true }
+        return term.frequency >= 2
     }
 
     /// Translation agent:
@@ -331,37 +359,43 @@ final class TranslationCoordinator {
             // deterministic candidates.
             activity = .readingForTerms
             progress = 0.12
-            var extractionStart = fullText.startIndex
-            var extractionChunk = 0
-            while extractionStart < fullText.endIndex, extractionChunk < 4 {
-                try ensureAgentActive(serial)
-                let extractionEnd = fullText.index(
-                    extractionStart,
-                    offsetBy: 6_000,
-                    limitedBy: fullText.endIndex
-                ) ?? fullText.endIndex
-                let extractionText = String(fullText[extractionStart..<extractionEnd])
-                let prompt = TranslationPlanner.termExtractionPrompt(
-                    text: extractionText,
-                    novelTitle: novel.title,
-                    language: language
-                )
-                do {
-                    let output = try await backend.generate(prompt: prompt, maxTokens: 1_200)
+            // The deterministic scanner is high-recall. Only ask the 2B model
+            // to add candidates when the scanner found almost nothing; this
+            // avoids four expensive calls that usually echo the source.
+            if candidates.count < 8 {
+                var extractionStart = fullText.startIndex
+                var extractionChunk = 0
+                while extractionStart < fullText.endIndex, extractionChunk < 4 {
                     try ensureAgentActive(serial)
-                    for suggestion in TranslationPlanner.parseExtractedTerms(output) {
-                        addCandidate(suggestion)
+                    let extractionEnd = fullText.index(
+                        extractionStart,
+                        offsetBy: 6_000,
+                        limitedBy: fullText.endIndex
+                    ) ?? fullText.endIndex
+                    let extractionText = String(fullText[extractionStart..<extractionEnd])
+                    let prompt = TranslationPlanner.termExtractionPrompt(
+                        text: extractionText,
+                        novelTitle: novel.title,
+                        language: language
+                    )
+                    do {
+                        let output = try await backend.generate(prompt: prompt, maxTokens: 1_200)
+                        try ensureAgentActive(serial)
+                        for suggestion in TranslationPlanner.parseExtractedTerms(output) {
+                            addCandidate(suggestion)
+                        }
+                    } catch is CancellationError {
+                        throw CancellationError()
+                    } catch {
+                        // Terminology extraction is best-effort. A malformed
+                        // response must not prevent the chapter translation.
                     }
-                } catch is CancellationError {
-                    throw CancellationError()
-                } catch {
-                    // Terminology extraction is best-effort. A malformed
-                    // response must not prevent the chapter translation.
+                    extractionStart = extractionEnd
+                    extractionChunk += 1
+                    progress = 0.12 + 0.16 * Double(extractionChunk) / 4
+                    progressText = "全文扫描 · 第 \(extractionChunk) 段"
                 }
-                extractionStart = extractionEnd
-                extractionChunk += 1
-                progress = 0.12 + 0.16 * Double(extractionChunk) / 4
-                progressText = "全文扫描 · 第 \(extractionChunk) 段"
+
             }
 
             progress = 0.32
@@ -369,12 +403,12 @@ final class TranslationCoordinator {
 
             let existingMap = glossaryStore.glossaryMap(for: novel.code)
             var missing = candidates.values
-                .filter { existingMap[$0.source] == nil }
+                .filter { existingMap[$0.source] == nil && shouldAutoGlossarize($0) }
                 .sorted {
                     if $0.frequency != $1.frequency { return $0.frequency > $1.frequency }
                     return $0.source.localizedStandardCompare($1.source) == .orderedAscending
                 }
-            if missing.count > 64 { missing = Array(missing.prefix(64)) }
+            if missing.count > 48 { missing = Array(missing.prefix(48)) }
 
             if !missing.isEmpty {
                 activity = .resolvingTerms
@@ -383,88 +417,97 @@ final class TranslationCoordinator {
 
                 let unresolved = missing.filter { $0.target.isEmpty }
                 var resolvedTargets: [String: String] = [:]
+
+                func acceptable(_ target: String, for candidate: AgentTerm) -> Bool {
+                    guard TranslationPlanner.isUsableTermTarget(target, source: candidate.source) else {
+                        return false
+                    }
+                    guard target.count <= max(4, candidate.source.count * 2) else { return false }
+                    guard target == candidate.source else { return true }
+                    if candidate.note.contains("人名") { return true }
+                    // These Chinese-compatible title characters are commonly
+                    // identical in Japanese and Chinese; generic, not per-book.
+                    let titleCharacters = CharacterSet(charactersIn: "妃王帝官宦侍女公侯伯子男卿殿陛")
+                    return candidate.note.contains("称号")
+                        && candidate.source.unicodeScalars.contains { titleCharacters.contains($0) }
+                }
+
+                func collectPairs(_ output: String,
+                                  candidates: [AgentTerm]) {
+                    let pairs = TranslationPlanner.parseTermPairs(
+                        output,
+                        expectedSources: candidates.map(\.source)
+                    )
+                    let byKey = Dictionary(
+                        pairs.map { (TranslationPlanner.normalizeTermKey($0.key), $0.value) },
+                        uniquingKeysWith: { first, _ in first }
+                    )
+                    for candidate in candidates {
+                        guard resolvedTargets[candidate.source] == nil,
+                              let raw = byKey[TranslationPlanner.normalizeTermKey(candidate.source)] else {
+                            continue
+                        }
+                        let target = TranslationPlanner.normalizeTermTarget(raw)
+                        if acceptable(target, for: candidate) {
+                            resolvedTargets[candidate.source] = target
+                        }
+                    }
+                }
+
+                // Source echo in `原词|译名` rows makes batch alignment
+                // verifiable; row-order-only output is too brittle for a 2B model.
                 var batchStart = 0
                 while batchStart < unresolved.count {
                     try ensureAgentActive(serial)
-                    let end = min(batchStart + 8, unresolved.count)
+                    let end = min(batchStart + 6, unresolved.count)
                     let batch = Array(unresolved[batchStart..<end])
-                    let entries = batch.map { candidate in
-                        (source: candidate.source,
-                         context: contextSnippet(for: candidate.source, in: fullText))
+                    let entries = batch.map {
+                        (source: $0.source,
+                         context: contextSnippet(for: $0.source, in: fullText),
+                         note: $0.note)
                     }
                     let prompt = TranslationPlanner.termDecisionPrompt(
                         entries: entries,
                         language: language,
                         novelTitle: novel.title
                     )
-                    if let output = try? await backend.generate(prompt: prompt, maxTokens: 500) {
+                    do {
+                        let output = try await backend.generate(prompt: prompt, maxTokens: 600)
                         try ensureAgentActive(serial)
-                        let targets = TranslationPlanner.parseTermTranslations(output, expected: batch.count)
-                        if targets.count == batch.count {
-                            for (candidate, target) in zip(batch, targets) {
-                                let cleaned = TranslationPlanner.normalizeTermTarget(target)
-                                if TranslationPlanner.isUsableTermTarget(cleaned, source: candidate.source) {
-                                    resolvedTargets[candidate.source] = cleaned
-                                }
-                            }
-                        }
-                    } else {
+                        collectPairs(output, candidates: batch)
+                    } catch {
                         try ensureAgentActive(serial)
                     }
                     batchStart = end
-                    progress = 0.36 + 0.10 * (Double(batchStart) / Double(max(1, unresolved.count)))
+                    progress = 0.36 + 0.08 * (Double(batchStart) / Double(max(1, unresolved.count)))
                     progressText = "补全术语 \(batchStart) / \(unresolved.count)"
                 }
 
-                let stillUnresolved = missing.filter {
-                    $0.target.isEmpty && resolvedTargets[$0.source] == nil
-                }
-                var simpleStart = 0
-                while simpleStart < stillUnresolved.count {
+                // Structured single-term repair for rows the batch contract
+                // dropped. No novel-specific dictionary is used.
+                for (index, candidate) in unresolved.enumerated()
+                where resolvedTargets[candidate.source] == nil {
                     try ensureAgentActive(serial)
-                    let end = min(simpleStart + 8, stillUnresolved.count)
-                    let batch = Array(stillUnresolved[simpleStart..<end])
                     let prompt = TranslationPlanner.termTranslationPrompt(
-                        terms: batch.map(\.source),
+                        entries: [(source: candidate.source, note: candidate.note)],
                         language: language,
                         novelTitle: novel.title
                     )
-                    if let output = try? await backend.generate(prompt: prompt, maxTokens: 400) {
+                    do {
+                        let output = try await backend.generate(prompt: prompt, maxTokens: 220)
                         try ensureAgentActive(serial)
-                        let targets = TranslationPlanner.parseTermTranslations(output, expected: batch.count)
-                        if targets.count == batch.count {
-                            for (candidate, target) in zip(batch, targets) {
-                                let cleaned = TranslationPlanner.normalizeTermTarget(target)
-                                if TranslationPlanner.isUsableTermTarget(cleaned, source: candidate.source) {
-                                    resolvedTargets[candidate.source] = cleaned
-                                }
-                            }
-                        }
+                        collectPairs(output, candidates: [candidate])
+                    } catch {
+                        try ensureAgentActive(serial)
                     }
-                    simpleStart = end
-                    progress = min(0.47, 0.46 + 0.01 * (Double(simpleStart) / Double(max(1, stillUnresolved.count))))
-                    progressText = "补全术语 \(simpleStart) / \(stillUnresolved.count)"
+                    progress = 0.44 + 0.02 * (Double(index + 1) / Double(max(1, unresolved.count)))
+                    progressText = "校正术语 \(index + 1) / \(unresolved.count)"
                 }
 
-                // If a batch response broke the line contract, retry the
-                // remaining terms one by one. Single-term prompts are much more
-                // reliable with small translation models.
-                let remaining = stillUnresolved.filter {
-                    $0.target.isEmpty && resolvedTargets[$0.source] == nil
-                }
-                for candidate in remaining.prefix(16) {
-                    try ensureAgentActive(serial)
-                    let prompt = TranslationPlanner.termTranslationPrompt(
-                        terms: [candidate.source],
-                        language: language,
-                        novelTitle: novel.title
-                    )
-                    if let output = try? await backend.generate(prompt: prompt, maxTokens: 160),
-                       let target = TranslationPlanner.parseTermTranslations(output, expected: 1).first {
-                        let cleaned = TranslationPlanner.normalizeTermTarget(target)
-                        if TranslationPlanner.isUsableTermTarget(cleaned, source: candidate.source) {
-                            resolvedTargets[candidate.source] = cleaned
-                        }
+                for candidate in unresolved where resolvedTargets[candidate.source] == nil {
+                    if let simplified = TranslationPlanner.simplifiedKanji(candidate.source),
+                       acceptable(simplified, for: candidate) {
+                        resolvedTargets[candidate.source] = simplified
                     }
                 }
 
@@ -477,12 +520,6 @@ final class TranslationCoordinator {
                             candidate.note = "智能体确定译名"
                         }
                     }
-                    if candidate.target.isEmpty, isKanjiOnly(candidate.source) {
-                        candidate.target = candidate.source
-                        candidate.note = typeNote.isEmpty
-                            ? "智能体保留汉字，待校对"
-                            : "\(typeNote)；保留汉字，待校对"
-                    }
                     candidate.target = TranslationPlanner.normalizeTermTarget(candidate.target)
                     guard TranslationPlanner.isUsableTermTarget(candidate.target, source: candidate.source) else {
                         continue
@@ -490,6 +527,15 @@ final class TranslationCoordinator {
                     // Never let a hallucinated book title become a glossary term.
                     guard candidate.target != TranslationPlanner.normalizeTermTarget(novel.title) else {
                         continue
+                    }
+                    guard candidate.target.count <= max(4, candidate.source.count * 2) else {
+                        continue
+                    }
+                    if candidate.target == candidate.source {
+                        let titleCharacters = CharacterSet(charactersIn: "妃王帝官宦侍女公侯伯子男卿殿陛")
+                        let compatibleTitle = candidate.note.contains("称号")
+                            && candidate.source.unicodeScalars.contains { titleCharacters.contains($0) }
+                        guard candidate.note.contains("人名") || compatibleTitle else { continue }
                     }
                     suggestions.append(GlossarySuggestion(
                         source: candidate.source,
@@ -517,11 +563,17 @@ final class TranslationCoordinator {
 
             for (unitIndex, chunk) in unitsPlan.enumerated() {
                 try ensureAgentActive(serial)
-                let context = precedingContext(from: units)
+                let unitSource = chunk.pieces.map(\.text).joined(separator: "\n")
+                let unitGlossary = promptGlossary.filter { unitSource.contains($0.key) }
+                let context = precedingContext(
+                    from: units,
+                    currentText: unitSource,
+                    glossary: unitGlossary
+                )
                 var outputs = try await translateUnitOutputs(
                     chunk,
                     language: language,
-                    glossary: promptGlossary,
+                    glossary: unitGlossary,
                     novel: novel,
                     precedingContext: context
                 )
@@ -535,7 +587,7 @@ final class TranslationCoordinator {
                     outputs = try await translateUnitOutputs(
                         chunk,
                         language: language,
-                        glossary: promptGlossary,
+                        glossary: unitGlossary,
                         novel: novel,
                         precedingContext: ""
                     )
@@ -545,7 +597,7 @@ final class TranslationCoordinator {
                 var orderedIndexes: [Int] = []
                 for (piece, output) in zip(chunk.pieces, outputs) {
                     let normalized = TranslationPlanner.normalizeTargetText(output)
-                    let cleaned = TranslationPlanner.enforceGlossary(normalized, glossary: promptGlossary)
+                    let cleaned = TranslationPlanner.enforceGlossary(normalized, glossary: unitGlossary)
                         .trimmingCharacters(in: .whitespacesAndNewlines)
                     guard !cleaned.isEmpty else { continue }
                     if unitTargets[piece.paragraphIndex] == nil {
@@ -715,7 +767,7 @@ final class TranslationCoordinator {
         progressText = "正在由本地模型建议译名…"
         do {
             let prompt = TranslationPlanner.termTranslationPrompt(
-                terms: suggestions.map(\.source),
+                entries: suggestions.map { (source: $0.source, note: $0.note) },
                 language: language,
                 novelTitle: novel.title
             )
@@ -773,6 +825,13 @@ enum HeuristicTermExtractor {
         "彼", "彼女", "僕", "俺", "私", "わたし", "ぼく", "おれ", "あなた", "君",
     ]
 
+    private static let roleTokens: [String] = [
+        "皇帝", "皇后", "妃", "妃嬪", "下妃", "中妃", "上妃", "下級妃",
+        "女官", "宦官", "下女", "侍女", "王", "王子", "王女", "殿下", "陛下",
+        "公爵", "侯爵", "伯爵", "子爵", "男爵", "卿", "姫", "姫君",
+        "医者", "医師", "騎士", "冒険者", "勇者", "魔王", "聖女", "貴族", "平民", "奴隷",
+    ]
+
     static func extract(from text: String, limit: Int = 20) -> [GlossarySuggestion] {
         let katakana = extractKatakana(from: text)
         let kanjiNouns = extractKanjiNouns(from: text)
@@ -794,6 +853,7 @@ enum HeuristicTermExtractor {
                 kind[word] = note
             }
         }
+        classify(roleTokens.filter { text.contains($0) }, as: "称号/身份")
         classify(names + latinNames + foreignNames, as: "人名")
         classify(places, as: "地名/组织")
         classify(onomatopoeia, as: "拟声词/拟态词")
@@ -839,18 +899,12 @@ enum HeuristicTermExtractor {
     /// misses. Honorifics and speech verbs are strong, cheap name signals.
     private static func extractKanjiNames(from text: String) -> [String] {
         let patterns = [
-            #"([一-龥]{1,4})(?:さん|君|ちゃん|様|殿|先輩|後輩|先生|師匠)"#,
-            #"([ァ-ヶー・]{2,16})(?:さん|君|ちゃん|様|殿|先輩|後輩|先生|師匠)"#,
-            #"([一-龥]{1,4})(?:殿下|陛下|王子|王女|公爵|侯爵|伯爵|子爵|男爵|卿)"#,
-            #"([ァ-ヶー・]{2,16})(?:殿下|陛下|王子|王女|公爵|侯爵|伯爵|子爵|男爵|卿)"#,
-            #"([一-龥]{1,4})(?:は|が|も)(?:微|提|首|目|指|口|手|足|顔|声|笑|黙|頷|立|歩|見|言|呟|尋|答|思|話|呼)"#,
-            #"([ァ-ヶー・]{2,16})(?:は|が|も)(?:微|提|首|目|指|口|手|足|顔|声|笑|黙|頷|立|歩|見|言|呟|尋|答|思|話|呼)"#,
-            #"([一-龥]{1,4})の(?:指摘|微笑|目|声|顔|手|言葉|提案|隣|家|名前|態度|表情)"#,
-            #"(?:私|僕|俺|わたし|ぼく|おれ)(?:は|、|は、)?([一-龥]{1,4})(?:です|だ|。|、|という)"#,
-            #"([一-龥]{2,4})という"#,
+            #"([一-龥]{1,4})(?:さん|様|さま|君|ちゃん|殿|先輩|後輩|先生|師匠)"#,
+            #"([ァ-ヶー・]{2,16})(?:さん|様|さま|君|ちゃん|殿|先輩|後輩|先生|師匠)"#,
+            #"([一-龥]{2,3}妃)"#,
+            #"(([一-龥々])\2)"#,
+            #"(小[一-龥]{1,3})(?=[はがをにもの、。！？「」『』\s]|$)"#,
             #"([一-龥ァ-ヶー]{1,8}(?:・[一-龥ァ-ヶー]{1,8})+)"#,
-            #"(?:と|、)([一-龥]{2,5})(?:は|が)?(?:言|呟|叫|笑|思|尋|答)"#,
-            #"(?:と|、)([ァ-ヶー・]{2,12})(?:は|が)?(?:言|呟|叫|笑|思|尋|答)"#,
         ]
         var result: [String] = []
         for pattern in patterns {
@@ -862,6 +916,14 @@ enum HeuristicTermExtractor {
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !candidate.isEmpty, candidate.count <= 12 else { continue }
                 guard !stopWords.contains(candidate) else { continue }
+                if candidate.hasSuffix("妃"),
+                   candidate.count > 2,
+                   ["母", "上", "中", "下", "正", "側"].contains(where: { candidate.hasPrefix($0) }) {
+                    continue
+                }
+                if candidate.hasPrefix("小"), ["小走", "小説", "小物"].contains(candidate) {
+                    continue
+                }
                 result.append(candidate)
             }
         }

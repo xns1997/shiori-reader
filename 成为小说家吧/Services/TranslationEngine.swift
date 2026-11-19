@@ -314,34 +314,70 @@ enum TranslationPlanner {
         """
     }
 
-    static func termDecisionPrompt(entries: [(source: String, context: String)],
+    static func termDecisionPrompt(entries: [(source: String, context: String, note: String)],
                                    language: TranslationLanguage,
                                    novelTitle: String) -> String {
         let blocks = entries.enumerated().map { index, entry in
             let context = entry.context.isEmpty ? "（无可用上下文）" : entry.context
+            let note = entry.note.isEmpty ? "名词/术语" : entry.note
             return """
             \(index + 1). 原词：\(entry.source)
+               类型：\(note)
                上下文：\(context)
             """
         }.joined(separator: "\n\n")
         return """
-        请根据上下文，为《\(novelTitle)》中的日文人物、地点、组织、称号和设定术语确定\(language.promptName)译名。
+        请根据上下文和类型，为《\(novelTitle)》中的日文术语确定\(language.promptName)译名。
 
         【判断原则】
-        1. 先判断类型：人名、地名、组织/国家、种族、职业/称号、技能/魔法、物品/设定。
-        2. 人名：\(language == .english ? "按日文读音转写成自然英文拼写，不要保留汉字或假名" : "汉字姓名保留汉字，片假名姓名按常见读音音译")；不要按字面意思翻译姓名。同一人物的全名、简称、别名要统一到最常用的称呼。
-        3. 称号、亲属称谓和身份词按上下文选择：例如「父」根据说话人和场合可译成父亲、父王或父皇；「兄」可译成哥哥、兄长或王兄；「殿下」「陛下」保留身份层级。
-        4. 组织、技能和设定词可意译，但必须符合当前世界观，不要创造原文没有的设定。
-        5. 输入中的每一项都必须给出译名；普通名词按上下文译成自然中文，不要省略任何一行，也不要输出原文或解释。
+        1. 必须优先遵守每条给出的“类型”。
+        2. 人名不得按字面意思翻译：汉字姓名优先保留原汉字（猫猫→猫猫）；片假名姓名按日文读音音译；西文姓名按普通中文音译（John Stone→约翰·斯通）。
+        3. 地名/组织保留专名性，可意译王国、教会、骑士团等后缀。
+        4. 称号/身份按身份层级翻译（如妃、女官、宦官、皇帝），不要当成人名。
+        5. 拟声词/拟态词译成自然中文拟声表达。
+        6. 其他名词按上下文给出自然中文，不要省略。
 
         【术语与上下文】
         \(blocks)
 
-        【输出要求】
-        1. 按照上面的顺序，每行只输出一个译名。
-        2. 不要编号、不要解释、不要输出日文原词或括号注释。
-        3. 行数必须与词条数量完全一致。
+        【输出格式】
+        每行只输出一条，格式为：原词|译名
+        原词必须从输入原样复制；不要编号、解释或 Markdown；行数必须与输入一致。
         """
+    }
+
+    /// Parses the structured `source|target` line contract. Source echo makes
+    /// pair alignment verifiable instead of trusting row order alone.
+    static func parseTermPairs(_ output: String,
+                               expectedSources: [String]) -> [String: String] {
+        let expected = Set(expectedSources.map { normalizeTermKey($0) })
+        var result: [String: String] = [:]
+        for rawLine in output
+            .replacingOccurrences(of: "```", with: "")
+            .components(separatedBy: .newlines) {
+            var line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !line.isEmpty else { continue }
+            line = line.replacingOccurrences(
+                of: #"^\s*(?:[-•·*]|\d+[.)、．])\s*"#,
+                with: "",
+                options: .regularExpression
+            )
+            let columns = line.split(separator: "|", maxSplits: 1, omittingEmptySubsequences: false)
+            guard columns.count == 2 else { continue }
+            let source = String(columns[0]).trimmingCharacters(in: .whitespacesAndNewlines)
+            let target = String(columns[1]).trimmingCharacters(in: .whitespacesAndNewlines)
+            let key = normalizeTermKey(source)
+            guard expected.contains(key), !target.isEmpty else { continue }
+            result[source] = target
+        }
+        return result
+    }
+
+    /// Folds width, case and surrounding quotes for pair matching only.
+    static func normalizeTermKey(_ raw: String) -> String {
+        trimTermQuotes(raw)
+            .folding(options: [.caseInsensitive, .widthInsensitive], locale: Locale(identifier: "ja_JP"))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     static func looksLikeTerm(_ raw: String) -> Bool {
@@ -419,6 +455,20 @@ enum TranslationPlanner {
         }
     }
 
+    /// Generic CJK fallback: Japanese kanji-only terms often use traditional
+    /// forms. ICU can produce a simplified Chinese candidate without a
+    /// per-novel dictionary.
+    static func simplifiedKanji(_ raw: String) -> String? {
+        let text = trimTermQuotes(raw)
+        guard !text.isEmpty else { return nil }
+        let transformed = text.applyingTransform(
+            StringTransform("Traditional-Simplified"),
+            reverse: false
+        )?.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let transformed, !transformed.isEmpty, transformed != text else { return nil }
+        return transformed
+    }
+
     /// Auto-added glossary targets must be actual target-language terms, not
     /// echoed source text or a sentence the model improvised.
     static func normalizeTermTarget(_ raw: String) -> String {
@@ -451,20 +501,23 @@ enum TranslationPlanner {
         raw.trimmingCharacters(in: CharacterSet(charactersIn: " \t「」『』“”\"'"))
     }
 
-    static func termTranslationPrompt(terms: [String],
+    static func termTranslationPrompt(entries: [(source: String, note: String)],
                                       language: TranslationLanguage,
                                       novelTitle: String) -> String {
-        let lines = terms.enumerated().map { "\($0.offset + 1). \($0.element)" }.joined(separator: "\n")
+        let lines = entries.enumerated().map { index, entry in
+            let note = entry.note.isEmpty ? "名词/术语" : entry.note
+            return "\(index + 1). 原词：\(entry.source)\n   类型：\(note)"
+        }.joined(separator: "\n")
         return """
-        请将以下日文小说《\(novelTitle)》中的人物、地点、组织和设定术语翻译为\(language.promptName)。
+        请将以下日文小说《\(novelTitle)》中的术语翻译为\(language.promptName)。
 
         \(lines)
 
         【要求】
-        1. 保持原有顺序，每行只输出一个译名，行数与输入相同。
-        2. 只输出译名，不要编号、不要解释、不要保留日文原词。
-        3. 人名：\(language == .english ? "按日文读音转写为自然英文拼写，不保留汉字或假名" : "汉字姓名保留汉字，片假名姓名音译")，不按字面翻译；称号和亲属称谓保留身份关系。
-        4. 组织、技能和设定词可意译；普通名词也必须给出自然中文译名，不要省略任何一行。
+        1. 每行只输出：原词|译名，原词从输入原样复制。
+        2. 不要编号、解释、Markdown，不要保留日文原词作为译名（汉字人名除外）。
+        3. 人名优先保留原汉字或按日文读音音译；称号/身份不要当成人名；地名/组织保留专名性。
+        4. 普通名词也必须给出自然中文译名，不要省略任何一行。
         """
     }
 
