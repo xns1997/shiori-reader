@@ -44,13 +44,13 @@ final class ModelStore {
     var importError: String?
     var loadState: ModelLoadState = .idle
 
-    let preferredName = "Index-Translate-2B.IQ4_XS.gguf"
+    let preferredName = "Index-Translate-2B.Q4_K_M.gguf"
     private let supportDirectory: URL
     private var fileDownload: ModelFileDownloadTask?
     private var userCancelledDownload = false
 
     static let huggingFaceURL = URL(string: "https://huggingface.co/IndexTeam/Index-Translate-2B-GGUF")!
-    static let expectedDownloadBytes: Int64 = 1_234_377_216
+    static let expectedDownloadBytes: Int64 = 1_312_164_352
 
     init() {
         supportDirectory = AppFiles.models
@@ -172,11 +172,7 @@ final class ModelStore {
             AppErrorReporter.shared.report(error, context: "移除模型失败")
             return false
         }
-        do {
-            try FileManager.default.removeItem(at: stagingURL)
-        } catch {
-            AppErrorReporter.shared.report(error, context: "清理模型暂存文件失败")
-        }
+        cleanupDownloadArtifacts()
         return true
     }
 
@@ -185,7 +181,7 @@ final class ModelStore {
     /// Tries ModelScope first, then Hugging Face. Each source is fully restarted
     /// if the previous one fails; a user cancellation stops the fallback chain.
     func downloadDefaultModel() async {
-        guard model == nil, !downloadState.isActive else { return }
+        guard model?.name != preferredName, !downloadState.isActive else { return }
         userCancelledDownload = false
         importError = nil
 
@@ -211,8 +207,37 @@ final class ModelStore {
         for source in sources {
             if userCancelledDownload { break }
             downloadState = .preparing(source)
-            try? FileManager.default.removeItem(at: stagingURL)
-            let task = ModelFileDownloadTask(destination: stagingURL) { [weak self] received, expected in
+            let staging = stagingURL(for: source)
+            let resume = resumeURL(for: source)
+
+            // A background transfer can finish while the app is suspended.
+            // If the complete staging file survived, install it instead of
+            // starting the 1.3 GB download again.
+            if FileManager.default.fileExists(atPath: staging.path) {
+                do {
+                    try validateModelFile(
+                        at: staging,
+                        expectedBytes: Self.expectedDownloadBytes,
+                        minimumBytes: 100 * 1024 * 1024
+                    )
+                    downloadState = .verifying(source)
+                    try installDownloadedModel(from: staging)
+                    cleanupDownloadArtifacts()
+                    downloadState = .finished(source)
+                    loadState = .idle
+                    refresh()
+                    return
+                } catch {
+                    try? FileManager.default.removeItem(at: staging)
+                    try? FileManager.default.removeItem(at: resume)
+                }
+            }
+
+            let task = ModelFileDownloadTask(
+                destination: staging,
+                resumeDataURL: resume,
+                backgroundIdentifier: "app.shiori.narou.model.\(source.rawValue)"
+            ) { [weak self] received, expected in
                 Task { @MainActor [weak self] in
                     guard let self else { return }
                     switch self.downloadState {
@@ -232,19 +257,19 @@ final class ModelStore {
                 if userCancelledDownload { throw CancellationError() }
                 downloadState = .verifying(source)
                 try validateModelFile(
-                    at: stagingURL,
+                    at: staging,
                     expectedBytes: task.expectedContentLength,
                     minimumBytes: 100 * 1024 * 1024
                 )
                 if userCancelledDownload { throw CancellationError() }
-                try installDownloadedModel(from: stagingURL)
+                try installDownloadedModel(from: staging)
+                cleanupDownloadArtifacts()
                 downloadState = .finished(source)
                 loadState = .idle
                 refresh()
                 return
             } catch {
                 fileDownload = nil
-                try? FileManager.default.removeItem(at: stagingURL)
                 if userCancelledDownload || isCancellation(error) {
                     downloadState = .cancelled
                     return
@@ -267,8 +292,23 @@ final class ModelStore {
         fileDownload = nil
     }
 
-    private var stagingURL: URL {
-        AppFiles.modelStaging.appendingPathComponent("\(preferredName).download")
+    private func stagingURL(for source: ModelDownloadSource) -> URL {
+        AppFiles.modelStaging.appendingPathComponent("\(source.rawValue)-\(preferredName).download")
+    }
+
+    private func resumeURL(for source: ModelDownloadSource) -> URL {
+        stagingURL(for: source).appendingPathExtension("resume")
+    }
+
+    private func cleanupDownloadArtifacts() {
+        let fm = FileManager.default
+        guard let files = try? fm.contentsOfDirectory(
+            at: AppFiles.modelStaging,
+            includingPropertiesForKeys: nil
+        ) else { return }
+        for file in files where file.lastPathComponent.contains(preferredName) {
+            try? fm.removeItem(at: file)
+        }
     }
 
     private func validateModelFile(at url: URL,

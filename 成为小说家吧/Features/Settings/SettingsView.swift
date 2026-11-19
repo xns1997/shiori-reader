@@ -498,7 +498,7 @@ struct ModelSettingsView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 26) {
                 modelCard
-                if let model = app.modelStore.model {
+                if let model = app.modelStore.model, model.name == app.modelStore.preferredName {
                     installedCard(model)
                 } else {
                     installCard
@@ -581,7 +581,7 @@ struct ModelSettingsView: View {
                     Text("Index-Translate 2B")
                         .font(Typo.bookTitle(21))
                         .foregroundStyle(Palette.ink)
-                    Text("IQ4_XS · 约 1.23 GB · 150 种语言")
+                    Text("Q4_K_M · 约 1.31 GB · 150 种语言")
                         .font(.system(size: 11))
                         .foregroundStyle(Palette.inkTertiary)
                 }
@@ -639,6 +639,9 @@ struct ModelSettingsView: View {
             }
         }
         if app.modelStore.isImporting { return "正在导入模型…" }
+        if app.modelStore.model?.name != app.modelStore.preferredName {
+            return "已安装旧版模型，可下载 Q4_K_M 替换"
+        }
         return app.modelStore.loadState.label
     }
 
@@ -768,6 +771,10 @@ struct ModelSettingsView: View {
                 }
             }
 
+            Text("支持后台下载；中断后再次下载会尝试从断点续传。")
+                .font(.system(size: 10.5))
+                .foregroundStyle(Palette.inkTertiary)
+
             HStack(spacing: 9) {
                 Text("下载顺序")
                     .font(.system(size: 11, weight: .medium))
@@ -832,7 +839,7 @@ struct ModelSettingsView: View {
     private var downloadButtonTitle: String {
         switch app.modelStore.downloadState {
         case .failed, .cancelled: return "重新下载模型"
-        default: return "下载模型 · 约 1.23 GB"
+        default: return "下载模型 · 约 1.31 GB"
         }
     }
 

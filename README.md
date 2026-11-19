@@ -13,7 +13,7 @@ git clone https://github.com/xns1997/shiori-reader.git
 - 原文、译文与左右对照均支持横向滑动、点击两侧、底部箭头、方向键 / 空格 / PageUp / PageDown 翻页
 - 章首在正文内显示话数与标题；上一章末页在左、右页空白时，右页衔接下一章首页并显示上一章信息
 - 阅读排版可调：字号、行距、明朝 / 黑体、和纸 / 素白 / 墨夜 / 青瓷主题
-- 本地 GGUF 翻译（默认适配 `Index-Translate-2B.IQ4_XS.gguf`），原文 / 译文 / 左右对照三种阅读模式
+- 本地 GGUF 翻译（默认适配 `Index-Translate-2B.Q4_K_M.gguf`），原文 / 译文 / 左右对照三种阅读模式
 - 公共术语表与每本书的私有术语表分别存储：公共表全局可编辑，本书私有表单独存取并覆盖同名译名
 - 术语表支持手动增删改、启用 / 停用；术语提取会扫描人名（日式 / 中式 / 西式）、地名、组织、设定词、拟声词与名词，返回原文、译名和类型说明，私有术语按原文去重后写入本书私有表
 - 章节 / 译文自动缓存按最近使用轮换，默认上限各 256 MB，可在设置中切换 128 / 256 / 512 MB
@@ -149,7 +149,7 @@ struct ChapterTranslation: Codable {
 
 - **用户数据**（`Application Support/Shiori`，随设备备份）：`library.json`、公共 / 本书私有术语表、阅读进度等。
 - **离线章节**（`Application Support/Shiori/Offline`，不进入 iCloud 备份）：自动缓存与手动“缓存全本”的章节、`chapter-pins.json`。放在这里是为了让用户主动离线保存的内容不会被系统清理 `Caches` 时一并清掉。
-- **模型**（不进入 iCloud 备份）：约 1.23 GB。macOS 放在 `~/Documents/Models`，方便同一份 GGUF 给其他工具使用；iOS / iPadOS 放在 `Application Support/Shiori/Models`，这是 App 自管数据的官方位置。
+- **模型**（不进入 iCloud 备份）：约 1.31 GB。macOS 放在 `~/Documents/Models`，方便同一份 GGUF 给其他工具使用；iOS / iPadOS 放在 `Application Support/Shiori/Models`，这是 App 自管数据的官方位置。移动设备删除 App 时，系统会连同该容器一起删除导入或下载的模型；macOS 的 `~/Documents/Models` 属于用户文件，卸载 App 不会自动删除。
 - **可清理缓存**（`Library/Caches/Shiori`，不备份）：译文、TOC、模型下载暂存等可重新生成的缓存。
 - 旧版本的章节 / 译文 / TOC 会在升级后自动迁移到对应目录；macOS 旧模型会从 Application Support 迁移到 `~/Documents/Models`。原 `glossary.json` 拆分后保留为 `glossary.migrated.json`。
 - 模型下载暂存于 `Library/Caches/Shiori/ModelStaging`；取消或失败会清理临时文件，不会留下半个 GGUF。
@@ -171,10 +171,11 @@ struct ChapterTranslation: Codable {
 
 ### 应用内模型下载
 
-- 默认文件：`Index-Translate-2B.IQ4_XS.gguf`，约 1.23 GB。
+- 默认文件：`Index-Translate-2B.Q4_K_M.gguf`，约 1.31 GB。
 - 下载顺序：**魔搭 → Hugging Face**。前一个源失败时自动切换到后一个；用户可以随时取消。
 - 下载过程显示来源、字节进度和百分比；完成后检查 `GGUF` 文件头与 HTTP 文件长度，再移动到平台对应的模型目录。
-- 下载前检查可用空间（约 1.5 GB 余量要求），并提示保持应用在前台、建议使用 Wi-Fi。
+- 下载前检查可用空间（约 1.5 GB 余量要求），建议使用 Wi-Fi。
+- 使用后台 URLSession 下载；取消或网络中断时保存 resume data，下次下载尝试断点续传；后台已完成但尚未安装的暂存文件会在下次启动时校验并直接安装。
 
 | 模型设置 |
 | --- |
@@ -239,9 +240,9 @@ open 成为小说家吧.xcodeproj
 ### 依赖
 
 - **llama.cpp XCFramework**：已生成在 `Packages/LlamaBridge/Artifacts/llama.xcframework`（含 iOS 真机、iOS 模拟器与 macOS 切片）。如果该目录被清理，运行 `Scripts/fetch-llama.sh` 重新生成。
-- **翻译模型**（可选，运行时也可导入）：运行 `Scripts/fetch-model.sh`，或从 [IndexTeam/Index-Translate-2B-GGUF](https://huggingface.co/IndexTeam/Index-Translate-2B-GGUF) 下载 `Index-Translate-2B.IQ4_XS.gguf` 并放入 `成为小说家吧/Resources/Models/`。
+- **翻译模型**（可选，运行时也可导入）：运行 `Scripts/fetch-model.sh`，或从 [IndexTeam/Index-Translate-2B-GGUF](https://huggingface.co/IndexTeam/Index-Translate-2B-GGUF) 下载 `Index-Translate-2B.Q4_K_M.gguf` 并放入 `成为小说家吧/Resources/Models/`。
 
-模型约 1.23 GB，权重不纳入 git。
+模型约 1.31 GB，权重不纳入 git。
 
 ## 翻译实现
 

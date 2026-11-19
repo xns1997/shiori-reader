@@ -16,9 +16,9 @@ enum ModelDownloadSource: String, CaseIterable, Identifiable, Sendable {
     var downloadURL: URL {
         switch self {
         case .modelScope:
-            URL(string: "https://modelscope.cn/api/v1/models/IndexTeam/Index-Translate-2B-GGUF/repo?Revision=master&FilePath=Index-Translate-2B.IQ4_XS.gguf")!
+            URL(string: "https://modelscope.cn/api/v1/models/IndexTeam/Index-Translate-2B-GGUF/repo?Revision=master&FilePath=Index-Translate-2B.Q4_K_M.gguf")!
         case .huggingFace:
-            URL(string: "https://huggingface.co/IndexTeam/Index-Translate-2B-GGUF/resolve/main/Index-Translate-2B.IQ4_XS.gguf")!
+            URL(string: "https://huggingface.co/IndexTeam/Index-Translate-2B-GGUF/resolve/main/Index-Translate-2B.Q4_K_M.gguf")!
         }
     }
 
@@ -103,6 +103,8 @@ enum ModelDownloadError: LocalizedError {
 /// staging directory before the delegate returns.
 final class ModelFileDownloadTask: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
     private let destination: URL
+    private let resumeDataURL: URL?
+    private let backgroundIdentifier: String
     private let progress: @Sendable (Int64, Int64) -> Void
     private let lock = NSLock()
     private var continuation: CheckedContinuation<Void, Error>?
@@ -112,8 +114,13 @@ final class ModelFileDownloadTask: NSObject, URLSessionDownloadDelegate, @unchec
     private var lastProgressAt = Date.distantPast
     private var remoteLength: Int64 = 0
 
-    init(destination: URL, progress: @escaping @Sendable (Int64, Int64) -> Void) {
+    init(destination: URL,
+         resumeDataURL: URL? = nil,
+         backgroundIdentifier: String = "app.shiori.narou.model-download",
+         progress: @escaping @Sendable (Int64, Int64) -> Void) {
         self.destination = destination
+        self.resumeDataURL = resumeDataURL
+        self.backgroundIdentifier = backgroundIdentifier
         self.progress = progress
     }
 
@@ -134,12 +141,16 @@ final class ModelFileDownloadTask: NSObject, URLSessionDownloadDelegate, @unchec
             self.continuation = continuation
             lock.unlock()
 
-            let configuration = URLSessionConfiguration.default
+            let configuration = URLSessionConfiguration.background(
+                withIdentifier: backgroundIdentifier
+            )
             configuration.timeoutIntervalForRequest = 60
             configuration.timeoutIntervalForResource = 60 * 60
             configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
             configuration.waitsForConnectivity = true
             configuration.allowsCellularAccess = true
+            configuration.isDiscretionary = false
+            configuration.sessionSendsLaunchEvents = true
 
             let session = URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
             self.session = session
@@ -149,15 +160,23 @@ final class ModelFileDownloadTask: NSObject, URLSessionDownloadDelegate, @unchec
             request.setValue("Shiori/1.0 (unofficial Narou reader; model download)", forHTTPHeaderField: "User-Agent")
             request.setValue("application/octet-stream", forHTTPHeaderField: "Accept")
 
-            let task = session.downloadTask(with: request)
+            let resumeData = resumeDataURL.flatMap { try? Data(contentsOf: $0) }
+            let task = resumeData.map { session.downloadTask(withResumeData: $0) }
+                ?? session.downloadTask(with: request)
             self.task = task
             task.resume()
         }
     }
 
     func cancel() {
-        task?.cancel()
-        finish(.failure(CancellationError()))
+        guard let task else {
+            finish(.failure(CancellationError()))
+            return
+        }
+        task.cancel(byProducingResumeData: { [weak self] data in
+            self?.storeResumeData(data)
+            self?.finish(.failure(CancellationError()))
+        })
     }
 
     func urlSession(_ session: URLSession,
@@ -192,6 +211,9 @@ final class ModelFileDownloadTask: NSObject, URLSessionDownloadDelegate, @unchec
             try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
             try? FileManager.default.removeItem(at: destination)
             try FileManager.default.moveItem(at: location, to: destination)
+            if let resumeDataURL {
+                try? FileManager.default.removeItem(at: resumeDataURL)
+            }
             lock.lock()
             remoteLength = response.expectedContentLength > 0 ? response.expectedContentLength : remoteLength
             lock.unlock()
@@ -205,9 +227,25 @@ final class ModelFileDownloadTask: NSObject, URLSessionDownloadDelegate, @unchec
                     task: URLSessionTask,
                     didCompleteWithError error: Error?) {
         if let error {
+            let resumeData = (error as NSError).userInfo[NSURLSessionDownloadTaskResumeData] as? Data
+            storeResumeData(resumeData)
             finish(.failure(error))
         } else {
             finish(.failure(ModelDownloadError.invalidFile("下载未完成。")))
+        }
+    }
+
+    private func storeResumeData(_ data: Data?) {
+        guard let data, !data.isEmpty, let resumeDataURL else { return }
+        do {
+            try FileManager.default.createDirectory(
+                at: resumeDataURL.deletingLastPathComponent(),
+                withIntermediateDirectories: true
+            )
+            try data.write(to: resumeDataURL, options: .atomic)
+        } catch {
+            // Resume data is an optimization; never fail the download because
+            // the cache directory is unavailable.
         }
     }
 
