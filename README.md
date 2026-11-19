@@ -2,6 +2,8 @@
 
 一个面向 **iPhone / iPad / Mac** 的非官方「小説家になろう」阅读器。
 
+> 📖 **完整文档（带图 Wiki）：[wiki/Home.md](wiki/Home.md)** —— 安装、阅读器、本地翻译、术语表、架构与 FAQ。
+
 ```bash
 git clone https://github.com/xns1997/shiori-reader.git
 ```
