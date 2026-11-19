@@ -393,33 +393,6 @@ final class TranslationCoordinator {
 
             }
 
-            // Prompt-only editorial pass. It has no content-word allow/deny
-            // list; the model applies general constraints to the candidates.
-            if candidates.count > 8 {
-                let reviewed = candidates.values
-                    .sorted { $0.frequency > $1.frequency }
-                    .prefix(32)
-                let prompt = TranslationPlanner.termReviewPrompt(
-                    candidates: reviewed.map(\.source),
-                    novelTitle: novel.title
-                )
-                do {
-                    let output = try await backend.generate(prompt: prompt, maxTokens: 900)
-                    try ensureAgentActive(serial)
-                    let decisions = TranslationPlanner.parseTermReview(
-                        output,
-                        expectedSources: reviewed.map(\.source)
-                    )
-                    if !decisions.isEmpty {
-                        for (source, decision) in decisions where !decision.keep {
-                            candidates.removeValue(forKey: source.lowercased())
-                        }
-                    }
-                } catch {
-                    try ensureAgentActive(serial)
-                }
-            }
-
             progress = 0.32
             progressText = "全文扫描完成，查询术语…"
 
@@ -445,6 +418,9 @@ final class TranslationCoordinator {
                         return false
                     }
                     guard target.count <= max(4, candidate.source.count * 2) else { return false }
+                    guard target != candidate.note.trimmingCharacters(in: .whitespacesAndNewlines) else {
+                        return false
+                    }
                     guard target == candidate.source else { return true }
                     return candidate.note.contains("人名")
                 }
@@ -471,13 +447,42 @@ final class TranslationCoordinator {
                     }
                 }
 
-                // Source echo in `原词|译名` rows makes batch alignment
-                // verifiable; row-order-only output is too brittle for a 2B model.
+                // Simple, type-aware translation first. The 2B model is
+                // generally better at term translation than at contextual
+                // reasoning; source echo is not guaranteed, so the parser
+                // supports positional rows as a fallback.
                 var batchStart = 0
                 while batchStart < unresolved.count {
                     try ensureAgentActive(serial)
                     let end = min(batchStart + 6, unresolved.count)
                     let batch = Array(unresolved[batchStart..<end])
+                    let entries = batch.map { (source: $0.source, note: $0.note) }
+                    let prompt = TranslationPlanner.termTranslationPrompt(
+                        entries: entries,
+                        language: language,
+                        novelTitle: novel.title
+                    )
+                    do {
+                        let output = try await backend.generate(prompt: prompt, maxTokens: 600)
+                        try ensureAgentActive(serial)
+                        collectPairs(output, candidates: batch)
+                    } catch {
+                        try ensureAgentActive(serial)
+                    }
+                    batchStart = end
+                    progress = 0.36 + 0.06 * (Double(batchStart) / Double(max(1, unresolved.count)))
+                    progressText = "补全术语 \(batchStart) / \(unresolved.count)"
+                }
+
+                // Contextual decision only for terms the simple pass missed.
+                let contextCandidates = unresolved.filter {
+                    resolvedTargets[$0.source] == nil
+                }
+                var contextStart = 0
+                while contextStart < contextCandidates.count {
+                    try ensureAgentActive(serial)
+                    let end = min(contextStart + 6, contextCandidates.count)
+                    let batch = Array(contextCandidates[contextStart..<end])
                     let entries = batch.map {
                         (source: $0.source,
                          context: contextSnippet(for: $0.source, in: fullText),
@@ -495,9 +500,9 @@ final class TranslationCoordinator {
                     } catch {
                         try ensureAgentActive(serial)
                     }
-                    batchStart = end
-                    progress = 0.36 + 0.08 * (Double(batchStart) / Double(max(1, unresolved.count)))
-                    progressText = "补全术语 \(batchStart) / \(unresolved.count)"
+                    contextStart = end
+                    progress = 0.42 + 0.02 * (Double(contextStart) / Double(max(1, contextCandidates.count)))
+                    progressText = "补全术语 \(contextStart) / \(contextCandidates.count)"
                 }
 
                 // Structured single-term repair for rows the batch contract
@@ -546,6 +551,9 @@ final class TranslationCoordinator {
                         continue
                     }
                     guard candidate.target.count <= max(4, candidate.source.count * 2) else {
+                        continue
+                    }
+                    if candidate.target == candidate.note.trimmingCharacters(in: .whitespacesAndNewlines) {
                         continue
                     }
                     if candidate.target == candidate.source,

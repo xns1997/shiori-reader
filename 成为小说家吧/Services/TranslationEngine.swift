@@ -408,7 +408,8 @@ enum TranslationPlanner {
     static func parseTermPairs(_ output: String,
                                expectedSources: [String]) -> [String: String] {
         let expected = Set(expectedSources.map { normalizeTermKey($0) })
-        var result: [String: String] = [:]
+        var entries: [(key: String?, target: String)] = []
+
         for rawLine in output
             .replacingOccurrences(of: "```", with: "")
             .components(separatedBy: .newlines) {
@@ -419,13 +420,51 @@ enum TranslationPlanner {
                 with: "",
                 options: .regularExpression
             )
+            let metadata = ["原词：", "原词:", "原文：", "原文:", "类型：", "类型:",
+                            "上下文：", "上下文:", "说明：", "说明:"]
+            if metadata.contains(where: { line.hasPrefix($0) }) { continue }
+
             let columns = line.split(separator: "|", maxSplits: 1, omittingEmptySubsequences: false)
-            guard columns.count == 2 else { continue }
-            let source = String(columns[0]).trimmingCharacters(in: .whitespacesAndNewlines)
-            let target = String(columns[1]).trimmingCharacters(in: .whitespacesAndNewlines)
-            let key = normalizeTermKey(source)
-            guard expected.contains(key), !target.isEmpty else { continue }
-            result[source] = target
+            if columns.count == 2 {
+                let left = String(columns[0]).trimmingCharacters(in: .whitespacesAndNewlines)
+                let right = String(columns[1]).trimmingCharacters(in: .whitespacesAndNewlines)
+                let leftKey = normalizeTermKey(left)
+                let rightKey = normalizeTermKey(right)
+                guard !right.isEmpty else { continue }
+                if expected.contains(leftKey) {
+                    entries.append((leftKey, right))
+                } else if expected.contains(rightKey) {
+                    entries.append((rightKey, left))
+                } else {
+                    // The 2B model usually emits target-first rows and may
+                    // rewrite the source column. Preserve the target as a
+                    // positional fallback; the caller only uses positional
+                    // assignment when the row count matches the request.
+                    entries.append((nil, left.isEmpty ? right : left))
+                }
+            } else if !line.isEmpty {
+                entries.append((nil, line))
+            }
+        }
+
+        guard !entries.isEmpty else { return [:] }
+        var result: [String: String] = [:]
+        for entry in entries {
+            guard let key = entry.key,
+                  let source = expectedSources.first(where: { normalizeTermKey($0) == key }),
+                  !entry.target.isEmpty else { continue }
+            result[source] = entry.target
+        }
+
+        if entries.count == expectedSources.count {
+            let unmatchedTargets = entries.filter { $0.key == nil }.map(\.target)
+            var targetIndex = 0
+            for source in expectedSources where result[source] == nil {
+                guard targetIndex < unmatchedTargets.count else { break }
+                let target = unmatchedTargets[targetIndex]
+                targetIndex += 1
+                if !target.isEmpty { result[source] = target }
+            }
         }
         return result
     }
