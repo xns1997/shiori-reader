@@ -250,7 +250,6 @@ enum TranslationPlanner {
             ? "人名按日文读音转写成自然英文拼写，不要保留汉字或假名；称号和亲属称谓保留身份关系。"
             : "汉字姓名保留汉字，片假名姓名按常见读音音译；不要按字面意思翻译姓名，称号和亲属称谓保留身份关系。")
         constraints.append("普通亲属称谓和临时称呼（如父、兄、殿下）不是固定术语，按当前对话关系翻译，不要强行套用术语表。日文常省略主语；根据对话双方和上下文补足必要主语，但不要添加原文没有的信息。保持说话人的语气、敬语层级、称呼、性别和时态。")
-        constraints.append("当前原文中的称谓、人名和称号必须按当前原文翻译；前文只用于语气和译名一致性，不得把前文的人物、称号或事件搬到当前句。")
         constraints.append("保留全部内容、数字、单位和标点；不要合并、拆分、省略、概括、续写或添加解释；不要保留日文假名。")
         constraints.append("使用自然的\(language.promptName)文学叙事语言，不按字面硬译。")
 
@@ -315,28 +314,25 @@ enum TranslationPlanner {
         """
     }
 
-    static func termDecisionPrompt(entries: [(source: String, context: String, note: String)],
+    static func termDecisionPrompt(entries: [(source: String, context: String)],
                                    language: TranslationLanguage,
                                    novelTitle: String) -> String {
         let blocks = entries.enumerated().map { index, entry in
             let context = entry.context.isEmpty ? "（无可用上下文）" : entry.context
-            let note = entry.note.isEmpty ? "名词/术语" : entry.note
             return """
             \(index + 1). 原词：\(entry.source)
-               类型：\(note)
                上下文：\(context)
             """
         }.joined(separator: "\n\n")
         return """
-        请根据上下文和类型，为《\(novelTitle)》中的日文术语确定\(language.promptName)译名。
+        请根据上下文，为《\(novelTitle)》中的日文人物、地点、组织、称号和设定术语确定\(language.promptName)译名。
 
         【判断原则】
-        1. 必须优先遵守每条给出的“类型”。
-        2. 类型为人名时：不得按字面意思翻译姓名。汉字姓名优先保留原汉字（猫猫→猫猫）；片假名姓名按日文读音音译；西文姓名按普通中文音译（John Stone→约翰·斯通）。同一人物统一使用最常见称呼。
-        3. 类型为地名/组织时：保留地名或组织的专名性，可意译后缀（王国、教会、骑士团），不要翻译成普通名词。
-        4. 类型为称号/身份时：按身份层级翻译，例如妃、下妃、女官、宦官、皇帝，不要当成人名。
-        5. 类型为拟声词/拟态词时：译成自然的中文拟声表达，不要音译成无意义汉字。
-        6. 其他名词/术语：按当前世界观和上下文给出自然中文，不要省略，不要输出原文或解释。
+        1. 先判断类型：人名、地名、组织/国家、种族、职业/称号、技能/魔法、物品/设定。
+        2. 人名：\(language == .english ? "按日文读音转写成自然英文拼写，不要保留汉字或假名" : "汉字姓名保留汉字，片假名姓名按常见读音音译")；不要按字面意思翻译姓名。同一人物的全名、简称、别名要统一到最常用的称呼。
+        3. 称号、亲属称谓和身份词按上下文选择：例如「父」根据说话人和场合可译成父亲、父王或父皇；「兄」可译成哥哥、兄长或王兄；「殿下」「陛下」保留身份层级。
+        4. 组织、技能和设定词可意译，但必须符合当前世界观，不要创造原文没有的设定。
+        5. 输入中的每一项都必须给出译名；普通名词按上下文译成自然中文，不要省略任何一行，也不要输出原文或解释。
 
         【术语与上下文】
         \(blocks)
@@ -423,38 +419,6 @@ enum TranslationPlanner {
         }
     }
 
-    /// A very small deterministic fallback for common court/fantasy terms the
-    /// 2B translation model tends to echo or mistranslate. These are generic
-    /// domain terms, not per-novel secrets; the model still gets first chance.
-    static func knownAgentTermTarget(_ source: String) -> String? {
-        let table: [String: String] = [
-            "御手付": "侍寝",
-            "給金": "工资",
-            "個室": "单间",
-            "下女": "侍女",
-            "下級妃嬪": "下级妃嫔",
-            "洗濯物": "待洗衣物",
-            "洗濯籠": "洗衣篮",
-            "宮内": "宫内",
-            "宮廷": "宫廷",
-            "建物": "建筑",
-            "薬屋": "药房",
-            "花街": "花街",
-            "婚活": "婚恋活动",
-            "女狩": "猎女",
-            "怪奇": "离奇",
-            "乳幼児": "婴幼儿",
-            "連続死": "连环死亡",
-            "猫猫": "猫猫",
-            "後宮": "后宫",
-            "宦官": "宦官",
-            "女官": "女官",
-            "下妃": "下妃",
-            "皇帝": "皇帝",
-        ]
-        return table[source]
-    }
-
     /// Auto-added glossary targets must be actual target-language terms, not
     /// echoed source text or a sentence the model improvised.
     static func normalizeTermTarget(_ raw: String) -> String {
@@ -487,37 +451,21 @@ enum TranslationPlanner {
         raw.trimmingCharacters(in: CharacterSet(charactersIn: " \t「」『』“”\"'"))
     }
 
-    static func termTranslationPrompt(entries: [(source: String, note: String)],
+    static func termTranslationPrompt(terms: [String],
                                       language: TranslationLanguage,
                                       novelTitle: String) -> String {
-        let lines = entries.enumerated().map { index, entry in
-            let note = entry.note.isEmpty ? "名词/术语" : entry.note
-            return "\(index + 1). 原词：\(entry.source)\n   类型：\(note)"
-        }.joined(separator: "\n")
+        let lines = terms.enumerated().map { "\($0.offset + 1). \($0.element)" }.joined(separator: "\n")
         return """
-        请将以下日文小说《\(novelTitle)》中的术语翻译为\(language.promptName)。
+        请将以下日文小说《\(novelTitle)》中的人物、地点、组织和设定术语翻译为\(language.promptName)。
 
         \(lines)
 
         【要求】
         1. 保持原有顺序，每行只输出一个译名，行数与输入相同。
-        2. 只输出译名，不要编号、不要解释、不要保留日文原词或括号注释。
-        3. 人名：汉字姓名优先保留原汉字（猫猫→猫猫），片假名姓名按日文读音音译，西文姓名按普通中文音译；不得按字面意思翻译姓名。
-        4. 称号/身份：按身份层级翻译（妃、下妃、女官、宦官、皇帝），不要当成人名。
-        5. 地名/组织：保留专名性，可意译王国、教会、骑士团等后缀。
-        6. 拟声词/拟态词：译成自然中文拟声表达。
-        7. 普通名词也必须给出自然中文译名，不要省略任何一行。
+        2. 只输出译名，不要编号、不要解释、不要保留日文原词。
+        3. 人名：\(language == .english ? "按日文读音转写为自然英文拼写，不保留汉字或假名" : "汉字姓名保留汉字，片假名姓名音译")，不按字面翻译；称号和亲属称谓保留身份关系。
+        4. 组织、技能和设定词可意译；普通名词也必须给出自然中文译名，不要省略任何一行。
         """
-    }
-
-    static func termTranslationPrompt(terms: [String],
-                                      language: TranslationLanguage,
-                                      novelTitle: String) -> String {
-        termTranslationPrompt(
-            entries: terms.map { (source: $0, note: "名词/术语") },
-            language: language,
-            novelTitle: novelTitle
-        )
     }
 
     static func parseExtractedTerms(_ output: String) -> [GlossarySuggestion] {
@@ -553,40 +501,6 @@ enum TranslationPlanner {
             if result.count >= 200 { break }
         }
         return result
-    }
-
-    /// Single-term requests often append a metadata line such as
-    /// `类型：地名/组织`. Take the first real target instead of rejecting the
-    /// whole response.
-    static func parseSingleTermTranslation(_ output: String) -> String? {
-        let lines = output
-            .replacingOccurrences(of: "```", with: "")
-            .components(separatedBy: .newlines)
-        for rawLine in lines {
-            var line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !line.isEmpty else { continue }
-            line = line.replacingOccurrences(
-                of: #"^\s*(?:[-•·*]|\d+[.)、．])\s*"#,
-                with: "",
-                options: .regularExpression
-            )
-            for prefix in ["译名：", "译名:", "翻译：", "翻译:", "译文：", "译文:"] {
-                if line.hasPrefix(prefix) {
-                    line = String(line.dropFirst(prefix.count))
-                        .trimmingCharacters(in: .whitespacesAndNewlines)
-                    break
-                }
-            }
-            guard !line.isEmpty else { continue }
-            let metadataPrefixes = [
-                "原词：", "原词:", "原文：", "原文:", "类型：", "类型:",
-                "上下文：", "上下文:", "说明：", "说明:", "要求：", "要求:",
-            ]
-            if metadataPrefixes.contains(where: { line.hasPrefix($0) }) { continue }
-            line = line.trimmingCharacters(in: CharacterSet(charactersIn: " \t\"“”「」『』"))
-            if !line.isEmpty, line.count <= 60 { return line }
-        }
-        return nil
     }
 
     static func parseTermTranslations(_ output: String, expected: Int) -> [String] {
@@ -661,36 +575,14 @@ enum TranslationPlanner {
             with: "\n\n",
             options: .regularExpression
         )
-        // Small deterministic cleanup for common Japanese discourse words
-        // that the 2B model occasionally leaves in place.
-        let leftovers: [(String, String)] = [
-            ("まさか", "难道"),
-            ("やっぱり", "果然"),
-            ("やはり", "果然"),
-            ("たぶん", "大概"),
-            ("きっと", "一定"),
-            ("つまり", "也就是说"),
-            ("しかし", "但是"),
-            ("だから", "所以"),
-            ("ありがとう", "谢谢"),
-            ("ごめんなさい", "对不起"),
-            ("お願い", "拜托"),
-        ]
-        for (source, target) in leftovers {
-            value = value.replacingOccurrences(of: source, with: target)
-        }
         return value.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     static func enforceGlossary(_ text: String, glossary: [String: String]) -> String {
         var result = text
-        // Longest source first avoids replacing a substring of a longer term.
-        for (source, target) in glossary
-            .filter({ !$0.value.isEmpty && $0.key != $0.value })
-            .sorted(by: { $0.key.count > $1.key.count }) {
-            // If the canonical target is already present, do not run a shorter
-            // alias over it (梨花 + 妃 -> 梨花妃妃).
-            if source.count < target.count, result.contains(target) { continue }
+        for (source, target) in glossary where !target.isEmpty && source != target {
+            // A model sometimes leaves a proper noun in the source language even
+            // when the terminology constraint is present. Nudge it back.
             if result.contains(source) {
                 result = result.replacingOccurrences(of: source, with: target)
             }
