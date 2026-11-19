@@ -74,10 +74,12 @@ struct AnimeNovelsView: View {
                     selectedYear = year
                     Task { await load(year: year, force: true) }
                 } label: {
-                    if year == displayedYear {
-                        Label("\(year) 年", systemImage: "checkmark")
-                    } else {
-                        Text("\(year) 年")
+                    HStack(spacing: 6) {
+                        if year == displayedYear {
+                            Image(systemName: "checkmark")
+                                .font(.system(size: 10, weight: .bold))
+                        }
+                        Text(verbatim: "\(year) 年")
                     }
                 }
             }
