@@ -298,6 +298,12 @@ enum TranslationPlanner {
 
         【不要提取】
         代词、助词、动词、形容词、普通寒暄、一次性修饰语，以及没有固定译名需求的普通句子。
+        【软约束】
+        - 不要仅凭连续两个汉字判断人名或地名；结合敬称、称号、对话动词和上下文再决定。
+        - 称号、身份、职业本身不是人名；人名可以带称号，但不要把称号单独归为人名。
+        - 动词词干、形容词、注音、半截复合词和括号里的读音不要作为术语输出。
+        - 普通名词只保留会影响理解或需要全书统一译名的；不确定时说明写“名词/术语”。
+        - 遇到无法判断的类型，不要编造类别；译名不确定时留空。
 
         【输出格式】
         每行只输出一条，使用竖线分成三列：
@@ -312,6 +318,55 @@ enum TranslationPlanner {
         【原文】
         \(text.trimmingCharacters(in: .whitespacesAndNewlines))
         """
+    }
+
+    /// A prompt-only candidate review. The code does not encode content-word
+    /// allow/deny lists; it only supplies general editorial constraints.
+    static func termReviewPrompt(candidates: [String], novelTitle: String) -> String {
+        let lines = candidates.enumerated().map { "\($0.offset + 1). \($0.element)" }.joined(separator: "\n")
+        return """
+        请为日文小说《\(novelTitle)》审阅术语候选。
+
+        默认保留所有候选；只列出**明显不适合进入术语表**的项目。
+        明显不适合的情况包括：代词、助词、动词/形容词词干、单纯数量词、注音、半截复合词、一次性普通名词。
+        人名、地名、组织、称号、技能、物品、设定、拟声词，以及不确定的项目都不要列出。
+        不要仅凭连续汉字判断人名；称号、身份、职业本身不是人名。
+
+        【候选】
+        \(lines)
+
+        【输出格式】
+        只输出要丢弃的项目，每行：原词|no|简短原因
+        原词必须原样复制；没有明显该丢弃的项目时，输出空内容。不要输出保留项或 Markdown。
+        """
+    }
+
+    static func parseTermReview(_ output: String,
+                                expectedSources: [String]) -> [String: (keep: Bool, note: String)] {
+        let expected = Set(expectedSources.map { normalizeTermKey($0) })
+        var result: [String: (keep: Bool, note: String)] = [:]
+        for rawLine in output
+            .replacingOccurrences(of: "```", with: "")
+            .components(separatedBy: .newlines) {
+            var line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !line.isEmpty else { continue }
+            line = line.replacingOccurrences(
+                of: #"^\s*(?:[-•·*]|\d+[.)、．])\s*"#,
+                with: "",
+                options: .regularExpression
+            )
+            let columns = line.split(separator: "|", maxSplits: 2, omittingEmptySubsequences: false)
+            guard columns.count >= 2 else { continue }
+            let source = String(columns[0]).trimmingCharacters(in: .whitespacesAndNewlines)
+            let keepText = String(columns[1]).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard expected.contains(normalizeTermKey(source)) else { continue }
+            let keep = !(keepText.contains("no") || keepText.contains("n") || keepText.contains("丢弃") || keepText.contains("drop"))
+            let note = columns.count > 2
+                ? String(columns[2]).trimmingCharacters(in: .whitespacesAndNewlines)
+                : ""
+            result[source] = (keep, note)
+        }
+        return result
     }
 
     static func termDecisionPrompt(entries: [(source: String, context: String, note: String)],
@@ -336,6 +391,8 @@ enum TranslationPlanner {
         4. 称号/身份按身份层级翻译（如妃、女官、宦官、皇帝），不要当成人名。
         5. 拟声词/拟态词译成自然中文拟声表达。
         6. 其他名词按上下文给出自然中文，不要省略。
+        7. 若原词明显是动词词干、形容词、注音或半截复合词，可输出空译名，不要猜造。
+        8. 类型不确定时优先按上下文判断，不要因为词形像人名就强行当人名。
 
         【术语与上下文】
         \(blocks)
@@ -383,8 +440,6 @@ enum TranslationPlanner {
     static func looksLikeTerm(_ raw: String) -> Bool {
         let text = trimTermQuotes(raw)
         guard text.count >= 1, text.count <= 60 else { return false }
-        guard !HeuristicTermExtractor.stopWords.contains(text) else { return false }
-        guard !agentStopWords.contains(text.lowercased()) else { return false }
         // Do not forbid ASCII spaces here: Western names and terms use them
         // ("John Stone"). Sentence punctuation is still rejected.
         let forbidden = CharacterSet(charactersIn: "。！？!?、，,；;：:「」『』（）()\u{3000}\n\r\t")
@@ -415,26 +470,9 @@ enum TranslationPlanner {
         return true
     }
 
-    /// Everyday words the translation model should handle on its own. A
-    /// terminology pass that captures these would pollute the private glossary.
-    static let agentStopWords: Set<String> = [
-        "トイレ", "リュック", "リュックサック", "ロープ", "グループ", "チャイム",
-        "テープ", "ノート", "バケツ", "フック", "ベンチ", "スマートフォン",
-        "教室", "校舎", "公園", "学校", "生徒", "男子", "女子", "少年", "少女",
-        "先生", "声", "手", "目", "顔", "名前", "時間", "場所", "気持ち",
-        "イエーイ", "イエーイ！", "うわっ", "おい", "ははは", "ゲロ",
-        "テーブル", "椅子", "ドア", "窓", "ペン", "紙", "コップ", "皿",
-        "学生", "高校生", "女子高生", "男子高生", "中学", "高校", "大学",
-        "会社", "店", "駅", "電車", "バス", "車", "部屋", "家",
-        "the", "and", "of", "to", "in", "a", "an", "is", "are", "was", "were",
-        "he", "she", "they", "his", "her", "their", "this", "that", "these", "those",
-    ]
-
     static func looksLikeProperName(_ raw: String) -> Bool {
         let text = trimTermQuotes(raw)
         guard text.count >= 1, text.count <= 48 else { return false }
-        guard !HeuristicTermExtractor.stopWords.contains(text) else { return false }
-        guard !agentStopWords.contains(text.lowercased()) else { return false }
         // ASCII spaces are part of Western full names.
         let forbidden = CharacterSet(charactersIn: "。！？!?、，,；;：:「」『』（）()\u{3000}\n\r\t")
         guard text.rangeOfCharacter(from: forbidden) == nil else { return false }
