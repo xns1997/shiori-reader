@@ -832,7 +832,7 @@ struct ReaderScreen: View {
             return "上一章 · 下一章"
         }
         if viewModel.readingMode == .bilingual {
-            return "\(viewModel.translation?.language.promptName ?? "对照") · 逐段对照"
+            return "\(viewModel.translation?.language.promptName ?? "对照") · 左右对照"
         }
         return viewModel.chapterTitle
     }
@@ -1956,27 +1956,29 @@ struct BilingualReadingView: View {
             .overlay(alignment: .bottom) { PageRule().opacity(0.45) }
 
             ZStack(alignment: .top) {
-                // Rows pair by UTF-16 range in the full source text, so a
-                // paragraph split across a page boundary still lands next to
-                // its own translation instead of shifting every row below it.
-                let rows = pairedRows(in: slice, translation: translation)
-                VStack(alignment: .leading, spacing: 18) {
-                    ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
-                        HStack(alignment: .top, spacing: gutter) {
-                            Text(row.source)
+                // Two independent columns: source flows on the left,
+                // translation flows on the right. No row pairing — forced
+                // alignment broke whenever pagination split a paragraph.
+                HStack(alignment: .top, spacing: gutter) {
+                    VStack(alignment: .leading, spacing: 18) {
+                        ForEach(Array(sourceParagraphs(in: slice).enumerated()), id: \.offset) { _, paragraph in
+                            Text(paragraph)
                                 .font(typography.typeface.swiftUIFont(size: typography.fontSize - 1.5))
                                 .foregroundStyle(theme.text.opacity(0.72))
                                 .lineSpacing(typography.lineSpacing)
                                 .frame(width: columnWidth, alignment: .leading)
                                 .textSelection(.enabled)
-                            Text(row.target)
+                        }
+                    }
+                    VStack(alignment: .leading, spacing: 18) {
+                        ForEach(Array(targetParagraphs(in: slice, translation: translation).enumerated()), id: \.offset) { _, paragraph in
+                            Text(paragraph.target)
                                 .font(typography.typeface.swiftUIFont(size: typography.fontSize - 0.5))
                                 .foregroundStyle(theme.text)
                                 .lineSpacing(typography.lineSpacing + 1)
                                 .frame(width: columnWidth, alignment: .leading)
                                 .textSelection(.enabled)
                         }
-                        .frame(width: contentWidth, alignment: .center)
                     }
                 }
                 .frame(width: contentWidth, alignment: .center)
@@ -2092,44 +2094,6 @@ struct BilingualReadingView: View {
                 .map(\.paragraph)
         }
         return selected
-    }
-
-    /// Pairs each source row on this page with the translation of the
-    /// paragraph it belongs to, located by UTF-16 range in the full source
-    /// text. Positional zipping breaks whenever a paragraph straddles a page
-    /// boundary (the fragment belongs to a paragraph whose start sits on the
-    /// previous page); range matching keeps the columns aligned in every
-    /// case, and a continuation row still shows its translation.
-    private func pairedRows(in slice: PageSlice,
-                            translation: ChapterTranslation) -> [(source: String, target: String)] {
-        let ns = sourceText as NSString
-        var cursor = 0
-        var targets: [(range: NSRange, target: String)] = []
-        for paragraph in translation.paragraphs {
-            let source = paragraph.source.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !source.isEmpty else { continue }
-            let searchRange = NSRange(location: cursor, length: max(0, ns.length - cursor))
-            let found = ns.range(of: source, options: [], range: searchRange)
-            guard found.location != NSNotFound else { continue }
-            targets.append((found, paragraph.target))
-            cursor = found.location + found.length
-        }
-
-        let pageText = ReaderTextLayout.pageText(sourceText, slice: slice) as NSString
-        var rows: [(source: String, target: String)] = []
-        var local = 0
-        for part in pageText.components(separatedBy: "\n") {
-            let partLength = (part as NSString).length
-            defer { local += partLength + 1 }
-            let trimmed = part.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else { continue }
-            let global = slice.range.location + local
-            let target = targets.first(where: {
-                $0.range.location <= global && global < $0.range.location + $0.range.length
-            })?.target ?? ""
-            rows.append((trimmed, target))
-        }
-        return rows
     }
 
     private func pageFooter(index: Int,
