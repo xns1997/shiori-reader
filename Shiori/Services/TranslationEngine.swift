@@ -470,7 +470,7 @@ enum TranslationPlanner {
     /// Bump when the translation prompt or output contract changes in a way
     /// that makes older cached translations suspect. Caches with a lower
     /// version are reported stale so they get re-translated.
-    static let currentAgentVersion = 2
+    static let currentAgentVersion = 3
 
     /// The few-shot example sentences embedded in translation prompts. Small
     /// models sometimes parrot them back—verbatim or lightly rephrased—as the

@@ -660,6 +660,38 @@ final class TranslationCoordinator {
                 progressText = "翻译 \(unitIndex + 1) / \(unitsPlan.count) 页"
             }
 
+            // Repair pass: pieces that never produced usable output (echo
+            // rejection, marker loss) leave their paragraphs untranslated.
+            // Regroup just those paragraphs and try once more — a different
+            // chunking often gets the model unstuck.
+            let untranslated = paragraphs.indices.filter { index in
+                let source = paragraphs[index].trimmingCharacters(in: .whitespacesAndNewlines)
+                return !source.isEmpty && (translatedByParagraph[index]?.isEmpty ?? true)
+            }
+            if !untranslated.isEmpty {
+                progressText = "补译 \(untranslated.count) 段"
+                let missingTexts = untranslated.map {
+                    paragraphs[$0].trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+                for chunk in TranslationPlanner.chunks(for: missingTexts, maxCharacters: pageBudget) {
+                    try ensureAgentActive(serial)
+                    let outputs = try await translateUnitOutputs(
+                        chunk,
+                        language: language,
+                        glossary: promptGlossary,
+                        novel: novel,
+                        precedingContext: ""
+                    )
+                    for (piece, output) in zip(chunk.pieces, outputs) {
+                        let normalized = TranslationPlanner.normalizeTargetText(output)
+                        let cleaned = TranslationPlanner.enforceGlossary(normalized, glossary: promptGlossary)
+                            .trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !cleaned.isEmpty else { continue }
+                        translatedByParagraph[untranslated[piece.paragraphIndex]] = cleaned
+                    }
+                }
+            }
+
             var translatedParagraphs: [TranslatedParagraph] = []
             for (index, paragraph) in paragraphs.enumerated() {
                 let source = paragraph.trimmingCharacters(in: .whitespacesAndNewlines)

@@ -1934,8 +1934,6 @@ struct BilingualReadingView: View {
         let contentWidth = min(size.width - outer * 2, 1_400)
         let gutter: CGFloat = size.width > 1_000 ? 54 : 44
         let columnWidth = min(600, max(220, (contentWidth - gutter) / 2))
-        let sourceParagraphs = sourceParagraphs(in: slice)
-        let targetParagraphs = targetParagraphs(in: slice, translation: translation)
 
         return VStack(alignment: .leading, spacing: 0) {
             if index == 0 {
@@ -1958,11 +1956,10 @@ struct BilingualReadingView: View {
             .overlay(alignment: .bottom) { PageRule().opacity(0.45) }
 
             ZStack(alignment: .top) {
-                // Paired rows keep every source paragraph at the same height
-                // as its translation. Each row is as tall as its longer side,
-                // so a tall source or a tall target never shifts the pairs
-                // below it out of alignment.
-                let rows = pairedRows(sourceParagraphs, targetParagraphs)
+                // Rows pair by UTF-16 range in the full source text, so a
+                // paragraph split across a page boundary still lands next to
+                // its own translation instead of shifting every row below it.
+                let rows = pairedRows(in: slice, translation: translation)
                 VStack(alignment: .leading, spacing: 18) {
                     ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
                         HStack(alignment: .top, spacing: gutter) {
@@ -2097,19 +2094,42 @@ struct BilingualReadingView: View {
         return selected
     }
 
-    /// Zip source and target paragraphs into aligned rows. Counts can drift
-    /// apart at page boundaries (a paragraph split by pagination, or a target
-    /// whose source was not relocated); the shorter side renders as an empty
-    /// cell so the column rhythm stays intact instead of dropping text.
-    private func pairedRows(_ sources: [String],
-                            _ targets: [TranslatedParagraph]) -> [(source: String, target: String)] {
-        let count = max(sources.count, targets.count)
-        return (0..<count).map { index in
-            (
-                index < sources.count ? sources[index] : "",
-                index < targets.count ? targets[index].target : ""
-            )
+    /// Pairs each source row on this page with the translation of the
+    /// paragraph it belongs to, located by UTF-16 range in the full source
+    /// text. Positional zipping breaks whenever a paragraph straddles a page
+    /// boundary (the fragment belongs to a paragraph whose start sits on the
+    /// previous page); range matching keeps the columns aligned in every
+    /// case, and a continuation row still shows its translation.
+    private func pairedRows(in slice: PageSlice,
+                            translation: ChapterTranslation) -> [(source: String, target: String)] {
+        let ns = sourceText as NSString
+        var cursor = 0
+        var targets: [(range: NSRange, target: String)] = []
+        for paragraph in translation.paragraphs {
+            let source = paragraph.source.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !source.isEmpty else { continue }
+            let searchRange = NSRange(location: cursor, length: max(0, ns.length - cursor))
+            let found = ns.range(of: source, options: [], range: searchRange)
+            guard found.location != NSNotFound else { continue }
+            targets.append((found, paragraph.target))
+            cursor = found.location + found.length
         }
+
+        let pageText = ReaderTextLayout.pageText(sourceText, slice: slice) as NSString
+        var rows: [(source: String, target: String)] = []
+        var local = 0
+        for part in pageText.components(separatedBy: "\n") {
+            let partLength = (part as NSString).length
+            defer { local += partLength + 1 }
+            let trimmed = part.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            let global = slice.range.location + local
+            let target = targets.first(where: {
+                $0.range.location <= global && global < $0.range.location + $0.range.length
+            })?.target ?? ""
+            rows.append((trimmed, target))
+        }
+        return rows
     }
 
     private func pageFooter(index: Int,
