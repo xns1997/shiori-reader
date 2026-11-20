@@ -99,6 +99,7 @@ struct SettingsView: View {
     private var narrowSettings: some View {
         VStack(alignment: .leading, spacing: 30) {
             readingSection
+            appearanceSection
             translationSection
             storageSection
             aboutSection
@@ -110,6 +111,7 @@ struct SettingsView: View {
         return HStack(alignment: .top, spacing: 40) {
             VStack(alignment: .leading, spacing: 30) {
                 readingSection
+                appearanceSection
                 aboutSection
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -149,6 +151,19 @@ struct SettingsView: View {
             PageRule()
         }
         .padding(.top, 4)
+    }
+
+    // MARK: Appearance
+
+    private var appearanceSection: some View {
+        SettingsSection(title: "外观") {
+            NavigationLink {
+                AppIconSettingsView()
+            } label: {
+                AppIconSettingsRow()
+            }
+            .buttonStyle(.plain)
+        }
     }
 
     // MARK: Reading
@@ -423,7 +438,7 @@ struct SettingsView: View {
     }
 }
 
-private struct SettingsSection<Content: View, Trailing: View>: View {
+struct SettingsSection<Content: View, Trailing: View>: View {
     let title: String
     @ViewBuilder var content: Content
     @ViewBuilder var trailing: Trailing

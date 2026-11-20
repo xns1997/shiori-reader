@@ -22,6 +22,7 @@ final class AppEnvironment {
     let modelStore: ModelStore
     let translation: TranslationCoordinator
     let searchHistory: SearchHistoryStore
+    let icons: AppIconController
 
     var selectedSection: AppSection = .home
     var readerRequest: ReaderRequest?
@@ -46,6 +47,7 @@ final class AppEnvironment {
         self.modelStore = models
         self.translation = TranslationCoordinator(modelStore: models)
         self.searchHistory = SearchHistoryStore()
+        self.icons = AppIconController()
 
         Task {
             await cache.trimAutomaticCache()

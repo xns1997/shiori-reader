@@ -6,6 +6,7 @@ private enum AppRoute: Hashable {
     case rankings
     case anime
     case glossary
+    case appIcon
 }
 
 /// Pushed pages report the title shown in the persistent masthead (macOS).
@@ -78,9 +79,13 @@ struct RootView: View {
         .tint(Palette.vermilion)
         .environment(\.locale, Locale(identifier: "zh_CN"))
         .onChange(of: scenePhase) { _, phase in
-            guard phase != .active else { return }
-            app.library.saveNow()
-            app.glossary.saveNow()
+            if phase == .active {
+                app.icons.refresh()
+            } else {
+                app.library.saveNow()
+                app.glossary.saveNow()
+                app.icons.suspendScheduling()
+            }
         }
         .animation(.easeInOut(duration: 0.22), value: app.selectedSection)
         #if os(macOS)
@@ -137,6 +142,7 @@ struct RootView: View {
             }
         }
         .task {
+            app.icons.start()
             #if DEBUG
             handleDemoArguments()
             #endif
@@ -335,11 +341,21 @@ private struct SectionNavigation: View {
                         AnimeNovelsView(showsPageHeader: false)
                     case .glossary:
                         GlossaryView(novel: nil)
+                    case .appIcon:
+                        AppIconSettingsView()
                     }
                 }
                 #if DEBUG
                 .onAppear {
                     guard path.isEmpty else { return }
+                    if ProcessInfo.processInfo.arguments.contains("-pushAppIcon") {
+                        path.append(AppRoute.appIcon)
+                        return
+                    }
+                    if ProcessInfo.processInfo.arguments.contains("-pushSettings") {
+                        path.append(AppRoute.settings)
+                        return
+                    }
                     if ProcessInfo.processInfo.arguments.contains("-pushData") {
                         path.append(AppRoute.data)
                         return

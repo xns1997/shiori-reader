@@ -3,12 +3,21 @@ import SwiftUI
 @main
 struct ShioriApp: App {
     @State private var app = AppEnvironment()
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
         WindowGroup {
             RootView()
                 .environment(app)
                 .preferredColorScheme(nil)
+                .onAppear { app.icons.start() }
+                .onChange(of: scenePhase) { _, phase in
+                    switch phase {
+                    case .active: app.icons.refresh()
+                    case .background: app.icons.suspendScheduling()
+                    default: break
+                    }
+                }
         }
         #if os(macOS)
         .defaultSize(width: 1240, height: 850)
