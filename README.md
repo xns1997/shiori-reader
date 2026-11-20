@@ -142,6 +142,7 @@ struct ChapterTranslation: Codable {
 - 网络 API 对超时、连接中断、429 和 5xx 做一次短退避重试；页面仍保留手动重试入口。
 - 章节/译文缓存写入失败不会阻断本次阅读，但会提示缓存不可持久化；批量缓存会汇报失败章节数。
 - 模型目录读取、移除、下载校验和暂存清理错误均有独立处理，模型文件损坏时会回到可重试状态。
+- 翻译输出带示例回声防护：小模型偶尔会把提示词里的格式示例（「走吧。」哥哥说。外面下着雨。）当成译文鹦鹉学舌，解析层会按行过滤并做相似度校验（含轻微改写），命中后自动改用无示例提示词重试；agentVersion 低于当前版本的旧译文缓存一律标记为待更新。
 - 移除 `fatalError`、`try!`、`as!` 等崩溃路径，并清理解析器中的强制范围转换。
 
 核心实现：[AppErrorReporter.swift](Shiori/App/AppErrorReporter.swift)、[AppFiles.swift](Shiori/Services/AppFiles.swift)、[ContentStores.swift](Shiori/Services/ContentStores.swift)。

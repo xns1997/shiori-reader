@@ -220,7 +220,8 @@ enum TranslationPlanner {
                                   novelTitle: String,
                                   genre: String,
                                   precedingContext: String = "",
-                                  maxGlossaryTerms: Int = 80) -> String {
+                                  maxGlossaryTerms: Int = 80,
+                                  includeExample: Bool = true) -> String {
         let numbered = pieces.count > 1
         var source = ""
         for (offset, piece) in pieces.enumerated() {
@@ -320,19 +321,26 @@ enum TranslationPlanner {
             """
         }
 
-        return """
-        请将以下日语小说《\(novelTitle)》的\(genre)当前片段翻译成\(language.promptName)，并且严格遵循所有约束要求。
-        \(contextBlock)
-        【当前原文】
-        \(source.trimmingCharacters(in: .whitespacesAndNewlines))
-
-        【约束要求】
-        \(constraintText)
+        // Small models parrot whatever sits closest to the generation point,
+        // so the example goes first and the prompt ends with the actual source
+        // plus a 【译文】 cue. The example can be dropped entirely on retry.
+        let exampleSection = includeExample ? """
 
         【格式示例｜仅示范分段与标记格式，不要翻译、复述示例内容】
         \(exampleBlock)
+        """ : ""
 
-        只输出当前原文的译文，不要输出前文参考与格式示例，不要有任何额外说明。
+        return """
+        请将以下日语小说《\(novelTitle)》的\(genre)当前片段翻译成\(language.promptName)，并且严格遵循所有约束要求。
+        \(contextBlock)
+        【约束要求】
+        \(constraintText)
+        \(exampleSection)
+
+        【当前原文】
+        \(source.trimmingCharacters(in: .whitespacesAndNewlines))
+
+        【译文】
         """
     }
 
@@ -455,6 +463,88 @@ enum TranslationPlanner {
         原词必须从输入原样复制；行数必须与输入一致；每行只有两列。
         「原词」「译名」只是格式占位说明，严禁把它们当作输出内容；不要编号、解释或 Markdown。
         """
+    }
+
+    // MARK: Example echo defense
+
+    /// Bump when the translation prompt or output contract changes in a way
+    /// that makes older cached translations suspect. Caches with a lower
+    /// version are reported stale so they get re-translated.
+    static let currentAgentVersion = 2
+
+    /// The few-shot example sentences embedded in translation prompts. Small
+    /// models sometimes parrot them back—verbatim or lightly rephrased—as the
+    /// "translation" of an unrelated paragraph. Outputs must be scrubbed of
+    /// these before parsing.
+    static func exampleEchoLines(language: TranslationLanguage) -> [String] {
+        let japanese = ["「行くぞ」と兄は言った。", "外は雨だった。", "「行くぞ」と兄は言った。外は雨だった。"]
+        let targets: [String] = language == .english
+            ? ["\"Let's go,\" my brother said.", "It was raining outside.",
+               "\"Let's go,\" my brother said. It was raining outside."]
+            : ["「走吧。」哥哥说。", "外面下着雨。", "「走吧。」哥哥说。外面下着雨。"]
+        return japanese + targets
+    }
+
+    /// Width/case-folded, whitespace- and quote-free form for echo matching.
+    static func normalizeEchoLine(_ raw: String) -> String {
+        raw.folding(options: [.caseInsensitive, .widthInsensitive], locale: Locale(identifier: "ja_JP"))
+            .components(separatedBy: CharacterSet(charactersIn: " \t　\"'「」『』“”"))
+            .joined()
+    }
+
+    /// Character-bigram Jaccard similarity. Catches lightly rephrased echoes
+    /// ("「走！」哥哥说道。外面下着雨。" vs the example "「走吧。」哥哥说。外面下着雨。")
+    /// that exact matching would miss.
+    static func bigramSimilarity(_ a: String, _ b: String) -> Double {
+        func bigrams(_ s: String) -> Set<String> {
+            let chars = Array(s)
+            guard chars.count >= 2 else { return s.isEmpty ? [] : [s] }
+            return Set((0..<chars.count - 1).map { String([chars[$0], chars[$0 + 1]]) })
+        }
+        let setA = bigrams(a)
+        let setB = bigrams(b)
+        guard !setA.isEmpty, !setB.isEmpty else { return 0 }
+        let intersection = setA.intersection(setB).count
+        return Double(intersection) / Double(setA.count + setB.count - intersection)
+    }
+
+    /// True when a parsed segment is the few-shot example parroted back:
+    /// exact match, containment (short segments only, so a genuine long
+    /// translation that happens to mention rain is safe), or high similarity.
+    static func isExampleEcho(_ text: String, language: TranslationLanguage) -> Bool {
+        let normalized = normalizeEchoLine(text)
+        guard !normalized.isEmpty else { return false }
+        for line in exampleEchoLines(language: language) {
+            let example = normalizeEchoLine(line)
+            guard example.count >= 4 else { continue }
+            if normalized == example { return true }
+            if normalized.count <= example.count * 2 {
+                if normalized.contains(example) { return true }
+                if bigramSimilarity(normalized, example) >= 0.45 { return true }
+            }
+        }
+        return false
+    }
+
+    /// Removes few-shot example echoes and prompt-section header echoes from
+    /// raw model output before parsing.
+    static func stripExampleEcho(_ output: String, language: TranslationLanguage) -> String {
+        let banned = Set(exampleEchoLines(language: language).map(normalizeEchoLine))
+        let headerKeywords = ["译文", "原文", "示例", "约束", "格式", "前文", "术语", "输出"]
+        let kept = output
+            .replacingOccurrences(of: "```", with: "")
+            .components(separatedBy: .newlines)
+            .filter { line in
+                let normalized = normalizeEchoLine(line)
+                guard !normalized.isEmpty else { return true }
+                if banned.contains(normalized) { return false }
+                if normalized.hasPrefix("【"), normalized.hasSuffix("】"),
+                   headerKeywords.contains(where: { normalized.contains($0) }) {
+                    return false
+                }
+                return true
+            }
+        return kept.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     /// Column labels from the output contracts. The 2B model sometimes echoes
@@ -761,12 +851,15 @@ enum TranslationPlanner {
 
     // MARK: Parsing
 
-    static func parseSegmented(_ output: String, expectedCount: Int) -> [String]? {
+    static func parseSegmented(_ output: String,
+                               expectedCount: Int,
+                               language: TranslationLanguage) -> [String]? {
         guard expectedCount > 0 else { return [] }
-        let cleaned = output
-            .replacingOccurrences(of: "```", with: "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard expectedCount > 1 else { return [cleaned] }
+        let cleaned = stripExampleEcho(output, language: language)
+        guard expectedCount > 1 else {
+            guard !cleaned.isEmpty, !isExampleEcho(cleaned, language: language) else { return nil }
+            return [cleaned]
+        }
 
         let pattern = #"@@SEG(\d+)@@"#
         guard let regex = try? NSRegularExpression(pattern: pattern, options: [.dotMatchesLineSeparators]) else {
@@ -789,7 +882,12 @@ enum TranslationPlanner {
         }
 
         guard segments.count == expectedCount else { return nil }
-        return (0..<expectedCount).map { segments[$0] ?? "" }
+        let ordered = (0..<expectedCount).map { segments[$0] ?? "" }
+        // A segment that is just the few-shot example parroted back poisons
+        // the cache with wrong translations; reject the whole parse so the
+        // caller can retry without the example in the prompt.
+        guard !ordered.contains(where: { isExampleEcho($0, language: language) }) else { return nil }
+        return ordered
     }
 
     static func normalizeTargetText(_ text: String) -> String {

@@ -37,8 +37,13 @@ enum CacheDigest {
 
 extension ChapterTranslation {
     /// Legacy entries (no digests) are treated as stale if their recorded
-    /// glossary snapshot differs from the current merged glossary.
+    /// glossary snapshot differs from the current merged glossary. Entries
+    /// produced by an older agent version are always stale: prompt or parsing
+    /// fixes must invalidate the translations they could have poisoned.
     func isStale(sourceText: String, glossary: [String: String]) -> Bool {
+        if (agentVersion ?? 0) < TranslationPlanner.currentAgentVersion {
+            return true
+        }
         if let sourceDigest, sourceDigest != CacheDigest.text(sourceText) {
             return true
         }

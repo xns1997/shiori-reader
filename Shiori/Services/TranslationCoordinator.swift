@@ -259,19 +259,30 @@ final class TranslationCoordinator {
                                 glossary: [String: String],
                                 novel: Novel,
                                 precedingContext: String = "") async throws -> [String] {
-        let prompt = TranslationPlanner.translationPrompt(
-            pieces: chunk.pieces,
-            language: language,
-            glossary: glossary,
-            novelTitle: novel.title,
-            genre: novel.genreLabel,
-            precedingContext: precedingContext
-        )
-        let output = try await backend.generate(prompt: prompt, maxTokens: 1600)
-        if chunk.pieces.count == 1 {
-            return [TranslationPlanner.parseSegmented(output, expectedCount: 1)?.first ?? output]
+        // First attempt carries the few-shot example (it stabilizes the
+        // segment markers); if the model parrots the example instead of
+        // translating, parseSegmented rejects the output and we retry with
+        // the example removed from the prompt.
+        for includeExample in [true, false] {
+            let prompt = TranslationPlanner.translationPrompt(
+                pieces: chunk.pieces,
+                language: language,
+                glossary: glossary,
+                novelTitle: novel.title,
+                genre: novel.genreLabel,
+                precedingContext: precedingContext,
+                includeExample: includeExample
+            )
+            let output = try await backend.generate(prompt: prompt, maxTokens: 1600)
+            if let segments = TranslationPlanner.parseSegmented(
+                output,
+                expectedCount: chunk.pieces.count,
+                language: language
+            ) {
+                return segments
+            }
         }
-        return TranslationPlanner.parseSegmented(output, expectedCount: chunk.pieces.count) ?? []
+        return []
     }
 
     private struct AgentTerm {
@@ -675,7 +686,7 @@ final class TranslationCoordinator {
             result.glossaryDigest = CacheDigest.glossary(glossary)
             result.units = units
             result.pageCharacterBudget = pageBudget
-            result.agentVersion = 1
+            result.agentVersion = TranslationPlanner.currentAgentVersion
             result.autoGlossaryAdded = addedTerms
             activity = .finished
             progress = 1
