@@ -171,6 +171,26 @@ actor ChapterCache {
         JSONFile.directorySize(directory(for: code))
     }
 
+    /// Bytes per book in a single walk of the cache root. The data inventory used
+    /// to enumerate every book's tree separately, doubling the file-system work on
+    /// each reload — and a reload happens after every single deletion.
+    func bookSizes() -> [String: Int64] {
+        guard let enumerator = fileManager.enumerator(
+            at: root,
+            includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey],
+            options: [.skipsHiddenFiles]
+        ) else { return [:] }
+        var result: [String: Int64] = [:]
+        for case let url as URL in enumerator {
+            guard url.pathExtension == "json",
+                  let values = try? url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey]),
+                  values.isRegularFile == true else { continue }
+            let code = url.deletingLastPathComponent().lastPathComponent
+            result[code, default: 0] += Int64(values.fileSize ?? 0)
+        }
+        return result
+    }
+
     /// Keeps automatically cached chapters under the automatic limit.
     /// Pinned chapters are skipped entirely.
     func trimAutomaticCache(limitBytes: Int64? = nil) {

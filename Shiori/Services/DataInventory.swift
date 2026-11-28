@@ -59,6 +59,7 @@ enum DataInventory {
         let glossaryCodes = glossary.privateCodes
 
         let codes = Set(chapterCodes + tocCodes + translationCodes + glossaryCodes + Array(metadata.keys))
+        let chapterSizes = await chapterCache.bookSizes()
 
         var result: [ManagedBook] = []
         for code in codes {
@@ -88,7 +89,7 @@ enum DataInventory {
 
             let shelf = metadata[code]
             let translationBytes = entries.reduce(Int64(0)) { $0 + $1.bytes }
-            let chapterBytes = await chapterCache.bookSize(code: code)
+            let chapterBytes = chapterSizes[code] ?? 0
             let tocBytes = await chapterCache.tocSize(code: code)
             let glossaryBytes = glossary.privateGlossarySize(code: code)
             result.append(ManagedBook(
