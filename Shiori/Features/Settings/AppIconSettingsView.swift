@@ -185,7 +185,18 @@ struct AppIconSettingsView: View {
                 .font(.system(size: 11))
                 .foregroundStyle(Palette.inkTertiary)
                 .lineSpacing(2.5)
+                .padding(.bottom, icons.style == .automatic ? 7 : 10)
+            if icons.style == .automatic {
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: "info.circle")
+                        .font(.system(size: 10.5, weight: .semibold))
+                    Text("图标由系统更换：iOS 26.1 及以后每次真正切换都会弹出确认框（无法关闭），更早的系统会尝试静默。")
+                        .font(.system(size: 10.5))
+                        .lineSpacing(2.5)
+                }
+                .foregroundStyle(Palette.inkTertiary)
                 .padding(.bottom, 10)
+            }
         }
     }
 
@@ -274,7 +285,7 @@ struct AppIconSettingsView: View {
                 .font(.system(size: 11.5, weight: .semibold))
                 .foregroundStyle(Palette.inkSecondary)
             #if os(iOS)
-            Text("iOS 只允许应用在前台时更换图标，所以栞会在打开应用和切回前台时检查时间。每一次真正的切换，系统都会显示一次提示——这是 iOS 的限制，应用无法关闭。若不想看到提示，可以固定使用其中一个图标。")
+            Text("iOS 只允许应用在前台时更换图标，所以栞会在打开应用和切回前台时检查时间。确认框由系统绘制：iOS 26.1 及以后每次切换都会提示，更早的系统会尝试静默。若不想看到提示，可以固定使用其中一个图标。")
                 .font(.system(size: 11))
                 .foregroundStyle(Palette.inkTertiary)
                 .lineSpacing(3)

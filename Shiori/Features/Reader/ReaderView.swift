@@ -7,6 +7,12 @@ enum ReaderSheet: String, Identifiable {
     var id: String { rawValue }
 }
 
+private struct ReaderGlossaryEditorRequest: Identifiable {
+    let id = UUID()
+    var term: GlossaryTerm
+    var isNew: Bool
+}
+
 struct ReaderScreen: View {
     let request: ReaderRequest
     private let app: AppEnvironment
@@ -35,6 +41,8 @@ struct ReaderScreen: View {
     @State private var showTOCPage = false
     @State private var pendingReadingMode: ReadingMode?
     @State private var showEndCard = false
+    @State private var glossaryEditorRequest: ReaderGlossaryEditorRequest?
+    @State private var lastTextInteraction = Date.distantPast
     @FocusState private var keyboardFocused: Bool
 
     @AppStorage("reader.fontSize") private var fontSize = 18.0
@@ -64,6 +72,13 @@ struct ReaderScreen: View {
 
     private var displayText: String {
         viewModel.readingMode == .translation ? viewModel.targetText : viewModel.sourceText
+    }
+
+    /// Glossary entries are keyed by the Japanese source, so the term action
+    /// only makes sense while the source is on screen. Bilingual mode wires it
+    /// to the source column only.
+    private var canSelectTerm: Bool {
+        viewModel.readingMode != .translation && viewModel.chapter != nil
     }
 
     private var activePageIndex: Int { pageIndex }
@@ -141,6 +156,23 @@ struct ReaderScreen: View {
                     .transition(.move(edge: .leading).combined(with: .opacity))
                     .zIndex(30)
                 }
+            }
+            .sheet(item: $glossaryEditorRequest) { request in
+                GlossaryTermEditor(
+                    term: request.term,
+                    defaultNovelCode: viewModel.novel.code,
+                    isNew: request.isNew
+                ) { term in
+                    if request.isNew {
+                        app.glossary.add(term)
+                        app.showToast("已加入术语表 · \(term.source)", symbol: "character.book.closed.fill")
+                    } else {
+                        app.glossary.update(term)
+                        app.showToast("术语已更新 · \(term.source)", symbol: "character.book.closed.fill")
+                    }
+                    viewModel.refreshTranslationStaleness()
+                }
+                .environment(app)
             }
             .animation(.easeInOut(duration: 0.22), value: showTOCPage)
             .animation(
@@ -355,7 +387,10 @@ struct ReaderScreen: View {
                     lastFraction = count > 1 ? Double(index) / Double(count - 1) : 0
                     viewModel.updateCurrentPage(index, count: count)
                 },
-                onRequestTranslation: { translateOrRetranslate() }
+                onRequestTranslation: { translateOrRetranslate() },
+                allowsTermSelection: canSelectTerm,
+                termMenuTitle: { termMenuTitle(for: $0) },
+                onTermSelection: handleTermSelection
             )
         } else {
             pagedLayer(metrics: metrics)
@@ -433,7 +468,16 @@ struct ReaderScreen: View {
                 viewModel.updateCurrentPage(index, count: count)
             },
             onNextChapter: { advanceToNextChapter() },
-            onPreviousChapter: { advanceToPreviousChapter() }
+            onPreviousChapter: { advanceToPreviousChapter() },
+            allowsTermSelection: canSelectTerm,
+            termMenuTitle: { termMenuTitle(for: $0) },
+            onTermSelection: handleTermSelection,
+            onToggleChrome: {
+                withAnimation(.easeInOut(duration: 0.22)) {
+                    chromeVisible.toggle()
+                }
+            },
+            onTextInteraction: noteTextInteraction
         )
         .opacity(pages.isEmpty ? 0 : 1)
     }
@@ -1069,6 +1113,10 @@ struct ReaderScreen: View {
     }
 
     private func handleTap(at location: CGPoint, metrics: LayoutMetrics) {
+        // Selecting text is the primary gesture inside the page. The text
+        // views report touch-down here so a click that belongs to a selection
+        // (or a double-click) does not also turn the page.
+        guard Date().timeIntervalSince(lastTextInteraction) > 0.25 else { return }
         guard !showEndCard, !showTOCPage, activeSheet == nil else { return }
         let width = metrics.size.width
         let topChromeHeight = metrics.safeArea.top + 76
@@ -1336,6 +1384,10 @@ struct ReaderScreen: View {
         return viewModel.errorMessage
     }
 
+    private func noteTextInteraction() {
+        lastTextInteraction = .now
+    }
+
     private func closeReader() {
         viewModel.updateCurrentPage(pageIndex, count: pages.count)
         app.library.updateProgress(
@@ -1345,6 +1397,35 @@ struct ReaderScreen: View {
             pageCount: pages.count
         )
         dismiss()
+    }
+
+    // MARK: Term selection
+
+    private func termMenuTitle(for source: String) -> String {
+        let trimmed = source.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "加入术语表" }
+        let existing = app.glossary.term(
+            matchingSource: trimmed,
+            novelCode: viewModel.novel.code
+        )
+        return existing == nil ? "加入术语表" : "编辑术语"
+    }
+
+    private func handleTermSelection(_ source: String) {
+        let trimmed = source.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let existing = app.glossary.term(
+            matchingSource: trimmed,
+            novelCode: viewModel.novel.code
+        )
+        if let existing {
+            glossaryEditorRequest = ReaderGlossaryEditorRequest(term: existing, isNew: false)
+        } else {
+            glossaryEditorRequest = ReaderGlossaryEditorRequest(
+                term: GlossaryTerm(novelCode: viewModel.novel.code, source: trimmed),
+                isNew: true
+            )
+        }
     }
 
     // MARK: Pagination
@@ -1572,6 +1653,11 @@ private struct PagedReader: View {
     let onPageChanged: (Int, Int) -> Void
     let onNextChapter: () -> Void
     let onPreviousChapter: () -> Void
+    let allowsTermSelection: Bool
+    let termMenuTitle: (String) -> String
+    let onTermSelection: (String) -> Void
+    let onToggleChrome: () -> Void
+    let onTextInteraction: () -> Void
 
     @State private var scrollID: Int?
     @State private var isProgrammatic = false
@@ -1731,14 +1817,22 @@ private struct PagedReader: View {
                 )
             }
 
-            CoreTextPageView(
-                text: fullText,
-                slice: slice,
-                typography: typography
+            ReaderSelectableText(
+                text: pageString(in: slice),
+                typography: typography,
+                fontSize: typography.fontSize,
+                lineSpacing: typography.lineSpacing,
+                paragraphSpacing: typography.paragraphSpacing,
+                textColor: typography.theme.text,
+                allowsTermAction: allowsTermSelection,
+                termMenuTitle: termMenuTitle,
+                onTermAction: onTermSelection,
+                onInteraction: onTextInteraction,
+                onTap: { point in
+                    handlePageTap(at: point, index: index)
+                }
             )
-            .frame(width: metrics.contentSize.width, height: textHeight)
-            .accessibilityLabel(ReaderTextLayout.pageText(fullText, slice: slice))
-            .accessibilityHint("轻点右边缘翻到下一页，左边缘返回上一页")
+            .frame(width: metrics.contentSize.width, height: textHeight, alignment: .topLeading)
 
             if metrics.pagesPerSpread == 2 {
                 Text(String(format: "%02d", index + 1))
@@ -1749,6 +1843,61 @@ private struct PagedReader: View {
             }
         }
         .frame(width: metrics.contentSize.width, alignment: .top)
+    }
+
+    private func pageString(in slice: PageSlice) -> String {
+        var text = ReaderTextLayout.pageText(fullText, slice: slice)
+        while text.hasSuffix("\n") || text.hasSuffix("\r") {
+            text.removeLast()
+        }
+        return text
+    }
+
+    private func handlePageTap(at point: CGPoint, index: Int) {
+        let ratio = min(max(0, point.x / max(1, metrics.contentSize.width)), 1)
+        if perSpread == 1 {
+            if ratio < 0.27 {
+                goToPreviousPage()
+            } else if ratio > 0.73 {
+                goToNextPage()
+            } else {
+                onToggleChrome()
+            }
+            return
+        }
+
+        let isLeadingColumn = (index - safeOffset) % perSpread == 0
+        if isLeadingColumn {
+            if ratio < 0.27 {
+                goToPreviousPage()
+            } else {
+                onToggleChrome()
+            }
+        } else {
+            if ratio > 0.73 {
+                goToNextPage()
+            } else {
+                onToggleChrome()
+            }
+        }
+    }
+
+    private func goToPreviousPage() {
+        if pageIndex > safeOffset {
+            pageIndex = max(safeOffset, pageIndex - perSpread)
+            onPageChanged(pageIndex, pages.count)
+        } else {
+            onPreviousChapter()
+        }
+    }
+
+    private func goToNextPage() {
+        if pageIndex + perSpread < pages.count {
+            pageIndex += perSpread
+            onPageChanged(pageIndex, pages.count)
+        } else {
+            onNextChapter()
+        }
     }
 
     @ViewBuilder
@@ -1844,6 +1993,9 @@ struct BilingualReadingView: View {
     @Binding var pageIndex: Int
     let onPageChanged: (Int, Int) -> Void
     let onRequestTranslation: () -> Void
+    let allowsTermSelection: Bool
+    let termMenuTitle: (String) -> String
+    let onTermSelection: (String) -> Void
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
 
@@ -1962,22 +2114,29 @@ struct BilingualReadingView: View {
                 HStack(alignment: .top, spacing: gutter) {
                     VStack(alignment: .leading, spacing: 18) {
                         ForEach(Array(sourceParagraphs(in: slice).enumerated()), id: \.offset) { _, paragraph in
-                            Text(paragraph)
-                                .font(typography.typeface.swiftUIFont(size: typography.fontSize - 1.5))
-                                .foregroundStyle(theme.text.opacity(0.72))
-                                .lineSpacing(typography.lineSpacing)
-                                .frame(width: columnWidth, alignment: .leading)
-                                .textSelection(.enabled)
+                            ReaderSelectableText(
+                                text: paragraph,
+                                typography: typography,
+                                fontSize: typography.fontSize - 1.5,
+                                lineSpacing: typography.lineSpacing,
+                                textColor: theme.text.opacity(0.72),
+                                allowsTermAction: allowsTermSelection,
+                                termMenuTitle: termMenuTitle,
+                                onTermAction: onTermSelection
+                            )
+                            .frame(width: columnWidth, alignment: .leading)
                         }
                     }
                     VStack(alignment: .leading, spacing: 18) {
                         ForEach(Array(targetParagraphs(in: slice, translation: translation).enumerated()), id: \.offset) { _, paragraph in
-                            Text(paragraph.target)
-                                .font(typography.typeface.swiftUIFont(size: typography.fontSize - 0.5))
-                                .foregroundStyle(theme.text)
-                                .lineSpacing(typography.lineSpacing + 1)
-                                .frame(width: columnWidth, alignment: .leading)
-                                .textSelection(.enabled)
+                            ReaderSelectableText(
+                                text: paragraph.target,
+                                typography: typography,
+                                fontSize: typography.fontSize - 0.5,
+                                lineSpacing: typography.lineSpacing + 1,
+                                textColor: theme.text
+                            )
+                            .frame(width: columnWidth, alignment: .leading)
                         }
                     }
                 }
@@ -2028,21 +2187,28 @@ struct BilingualReadingView: View {
 
             VStack(alignment: .leading, spacing: 16) {
                 ForEach(Array(sourceParagraphs.enumerated()), id: \.offset) { _, paragraph in
-                    Text(paragraph)
-                        .font(typography.typeface.swiftUIFont(size: typography.fontSize - 1.5))
-                        .foregroundStyle(theme.text.opacity(0.66))
-                        .lineSpacing(typography.lineSpacing)
-                        .textSelection(.enabled)
+                    ReaderSelectableText(
+                        text: paragraph,
+                        typography: typography,
+                        fontSize: typography.fontSize - 1.5,
+                        lineSpacing: typography.lineSpacing,
+                        textColor: theme.text.opacity(0.66),
+                        allowsTermAction: allowsTermSelection,
+                        termMenuTitle: termMenuTitle,
+                        onTermAction: onTermSelection
+                    )
                 }
                 Rectangle()
                     .fill(theme.accent.opacity(0.28))
                     .frame(width: 28, height: 1)
                 ForEach(Array(targetParagraphs.enumerated()), id: \.offset) { _, paragraph in
-                    Text(paragraph.target)
-                        .font(typography.typeface.swiftUIFont(size: typography.fontSize))
-                        .foregroundStyle(theme.text)
-                        .lineSpacing(typography.lineSpacing + 1)
-                        .textSelection(.enabled)
+                    ReaderSelectableText(
+                        text: paragraph.target,
+                        typography: typography,
+                        fontSize: typography.fontSize,
+                        lineSpacing: typography.lineSpacing + 1,
+                        textColor: theme.text
+                    )
                 }
             }
             .padding(.top, 20)

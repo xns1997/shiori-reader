@@ -468,9 +468,20 @@ struct GlossaryTermEditor: View {
         !draft.source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
+    private var targetIsEmpty: Bool {
+        draft.target.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private var modeBadge: String? {
+        if isNew { return "待添加" }
+        if targetIsEmpty { return "待填写" }
+        return nil
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
+                header
                 fieldsCard
                 noteCard
                 scopeCard
@@ -495,7 +506,8 @@ struct GlossaryTermEditor: View {
         .onAppear {
             guard isNew else { return }
             DispatchQueue.main.async {
-                focusedField = .source
+                let prefilled = !draft.source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                focusedField = prefilled ? .target : .source
             }
         }
         .interactiveDismissDisabled(isDirty)
@@ -504,8 +516,38 @@ struct GlossaryTermEditor: View {
         .presentationDragIndicator(.visible)
         #endif
         #if os(macOS)
-        .frame(width: 560, height: 470)
+        .frame(width: 560, height: 520)
         #endif
+    }
+
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(isNew ? "添加术语" : "编辑术语")
+                    .font(Typo.bookTitle(24))
+                    .foregroundStyle(Palette.ink)
+                if let modeBadge {
+                    Text(modeBadge)
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(modeBadge == "待添加" ? Palette.vermilion : Palette.gold)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(
+                            Capsule().fill(
+                                (modeBadge == "待添加" ? Palette.vermilion : Palette.gold)
+                                    .opacity(0.12)
+                            )
+                        )
+                }
+                Spacer(minLength: 0)
+            }
+            Text(isNew
+                 ? "确认选中的原词和译名；译名可以先留空，之后再补全。"
+                 : "修改后重新翻译本章，译文里的译名就会跟着更新。")
+                .font(.system(size: 11.5))
+                .foregroundStyle(Palette.inkSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 
     private var fieldsCard: some View {
@@ -625,6 +667,12 @@ struct GlossaryTermEditor: View {
 
             Divider().overlay(Palette.line.opacity(0.55))
 
+            if defaultNovelCode != nil, draft.novelCode == nil {
+                Label("公共术语会应用到所有作品。", systemImage: "globe")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Palette.inkSecondary)
+            }
+
             Toggle("参与翻译", isOn: $draft.isEnabled)
                 .font(.system(size: 13, weight: .medium))
                 .tint(Palette.vermilion)
@@ -679,7 +727,7 @@ struct GlossaryTermEditor: View {
             .buttonStyle(SecondaryButtonStyle())
             .keyboardShortcut(.cancelAction)
 
-            Button("保存") {
+            Button(isNew ? "添加" : "保存") {
                 save()
             }
             .buttonStyle(PrimaryButtonStyle())

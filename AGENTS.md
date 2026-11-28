@@ -15,10 +15,10 @@
 
 | 字段 | 含义 | 何时动 |
 | --- | --- | --- |
-| `MARKETING_VERSION` | 对外版本号，`主.次`（如 `1.0`） | 见下表 |
+| `MARKETING_VERSION` | 对外版本号，`主.次.修订`（如 `1.2.0`） | 见下表 |
 | `CURRENT_PROJECT_VERSION` | 构建号，整数 | **每次打包发布 +1**，不回落 |
 
-### 大版本（主版本 +1，如 1.x → 2.0）
+### 大版本（主版本 +1，如 1.x.x → 2.0.0）
 
 满足任一即视为大版本：
 
@@ -28,7 +28,7 @@
 
 大版本必须完成：数据迁移代码 + 迁移失败回退；`wiki/常见问题.md` 增加迁移说明；README 与 wiki 受影响的章节全部更新；截图重新拍摄；安装指南中的产物文件名同步。
 
-### 小版本（次版本 +1，如 1.0 → 1.1）
+### 小版本（次版本 +1，如 1.1.0 → 1.2.0）
 
 新功能、交互改进、问题修复。必须完成：README 功能列表与 wiki 对应章节同步；安装指南中的产物文件名同步。
 
@@ -36,9 +36,10 @@
 
 1. 按上表决定版本号并修改 `project.xcproj`；
 2. 双平台构建验证（命令见下），均无 error；
-3. 重打发布产物到 `Build/`：`Shiori-iOS-X.Y.ipa`（必须，用户侧载用）、`Shiori-macOS-X.Y.zip`（mac 有改动时）；
+3. 重打发布产物到 `Build/`：`Shiori-iOS-X.Y.Z.ipa`（必须，用户侧载用）、`Shiori-macOS-X.Y.Z.zip`（mac 有改动时）；iOS 打包优先用 `Scripts/release-ios.sh`（构建 + 校验 + 交给 Sideloadly）；
 4. 同步 `wiki/安装指南.md` 中的 IPA 文件名与 README 的功能描述；
-5. commit（简短英文祈使句，如 `Add day/night app icons`）+ `git tag vX.Y` + `git push --tags`。
+5. commit（简短英文祈使句，如 `Add day/night app icons`）+ `git tag vX.Y.Z` + `git push --tags`；
+6. 在 GitHub 创建对应 Release，上传 `Build/` 中的 IPA 与 macOS zip。
 
 ## 文档同步约定
 
@@ -71,7 +72,7 @@ xcodebuild archive -project Shiori.xcodeproj -scheme Shiori \
 
 cd Build && mkdir Payload && \
   cp -R Shiori-iOS.xcarchive/Products/Applications/Shiori.app Payload/ && \
-  zip -qr Shiori-iOS-X.Y.ipa Payload && rm -rf Payload
+  zip -qr Shiori-iOS-X.Y.Z.ipa Payload && rm -rf Payload
 ```
 
 验证底线：双平台 `BUILD SUCCEEDED`；改动 asset catalog 后确认无 `unassigned children` 警告；改了图标/Info.plist 相关内容时用 `assetutil --info` / `plutil -p` 抽查产物。

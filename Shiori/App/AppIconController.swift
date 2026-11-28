@@ -71,9 +71,10 @@ enum AppIconStyle: String, CaseIterable, Identifiable {
 /// iOS only lets an app change its icon while it is running, so the switch is
 /// applied on launch, whenever the app becomes active, and once more at the
 /// next boundary while the app stays open. The system shows its own
-/// confirmation each time the icon actually changes; there is no public API to
+/// confirmation each time the icon actually changes. iOS 26.1 and later cannot
 /// suppress it, so the controller only asks for a change when the installed
-/// icon really is out of date.
+/// icon really is out of date; older releases try to hide the alert through
+/// `IconChangeSuppressor`.
 @MainActor
 @Observable
 final class AppIconController {
@@ -99,6 +100,9 @@ final class AppIconController {
     /// The period currently being installed, so overlapping refreshes don't
     /// ask the system to change the icon twice.
     private var pendingPeriod: AppIconPeriod?
+    /// Debounces repeated requests for the same period while the system icon
+    /// cache catches up with the change.
+    private var lastRequest: (period: AppIconPeriod, at: Date)?
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -252,12 +256,17 @@ final class AppIconController {
             return
         }
         guard pendingPeriod != period else { return }
+        if let lastRequest, lastRequest.period == period,
+           Date().timeIntervalSince(lastRequest.at) < 2 {
+            return
+        }
+        lastRequest = (period, Date())
         pendingPeriod = period
         lastErrorMessage = nil
         // The system prompt shows the new artwork immediately; mirror that in
         // the UI instead of waiting for the completion handler.
         appliedPeriod = period
-        UIApplication.shared.setAlternateIconName(desired) { error in
+        IconChangeSuppressor.setAlternateIconName(desired) { error in
             let message = error?.localizedDescription
             Task { @MainActor in
                 guard self.pendingPeriod == period else { return }

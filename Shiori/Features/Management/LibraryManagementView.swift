@@ -16,6 +16,7 @@ struct LibraryManagementView: View {
     @State private var pendingRemoval: ShelfBook?
     @State private var pendingClear: ShelfBook?
     @State private var statsRefreshID = UUID()
+    @State private var batchRequest: BatchManagementRequest?
 
     private var books: [ShelfBook] {
         var result = app.library.sortedBooks(status: filter, sort: sort)
@@ -136,6 +137,18 @@ struct LibraryManagementView: View {
         .task(id: statsRefreshID) {
             await refreshStats()
         }
+        .sheet(item: $batchRequest, onDismiss: {
+            statsRefreshID = UUID()
+        }) { request in
+            BatchManagementView(initialSelection: request.selection)
+                .id(request.id)
+        }
+    }
+
+    private func openBatchManager(seededWith book: ShelfBook? = nil) {
+        batchRequest = BatchManagementRequest(
+            selection: book.map { Set([$0.novel.code]) } ?? []
+        )
     }
 
     private var header: some View {
@@ -268,6 +281,12 @@ struct LibraryManagementView: View {
                 Spacer()
                 Menu {
                     Button {
+                        openBatchManager()
+                    } label: {
+                        Label("批量管理", systemImage: "checklist")
+                    }
+                    Divider()
+                    Button {
                         showClearTranslationsConfirmation = true
                     } label: {
                         Label("清除翻译缓存", systemImage: "character.bubble")
@@ -331,7 +350,8 @@ struct LibraryManagementView: View {
                             onContinue: { app.continueReading(book) },
                             onClearCache: { pendingClear = book },
                             onResetProgress: { pendingReset = book },
-                            onRemove: { pendingRemoval = book }
+                            onRemove: { pendingRemoval = book },
+                            onBatchManage: { openBatchManager(seededWith: book) }
                         )
                         if index < books.count - 1 {
                             Hairline().padding(.leading, 68)
@@ -371,6 +391,7 @@ private struct ManagementRow: View {
     let onClearCache: () -> Void
     let onResetProgress: () -> Void
     let onRemove: () -> Void
+    let onBatchManage: () -> Void
 
     var body: some View {
         HStack(spacing: 12) {
@@ -419,32 +440,7 @@ private struct ManagementRow: View {
             .accessibilityLabel("继续阅读《\(book.novel.title)》")
 
             Menu {
-                Menu("阅读状态") {
-                    ForEach(ReadingStatus.allCases) { status in
-                        Button {
-                            app.library.setStatus(status, code: book.novel.code)
-                        } label: {
-                            Label(status.label, systemImage: status.symbol)
-                        }
-                    }
-                }
-                Button {
-                    app.library.togglePinned(code: book.novel.code)
-                } label: {
-                    Label(book.isPinned ? "取消置顶" : "置顶", systemImage: "pin")
-                }
-                Button(action: onResetProgress) {
-                    Label("重置阅读进度", systemImage: "arrow.counterclockwise")
-                }
-                Divider()
-                Button(role: .destructive) {
-                    onClearCache()
-                } label: {
-                    Label("清除本书缓存", systemImage: "trash")
-                }
-                Button(role: .destructive, action: onRemove) {
-                    Label("移出书架", systemImage: "minus.circle")
-                }
+                managementMenu
             } label: {
                 Image(systemName: "ellipsis")
                     .font(.system(size: 13, weight: .semibold))
@@ -458,6 +454,41 @@ private struct ManagementRow: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 12)
         .macHoverRow(cornerRadius: 10)
+        .contextMenu { managementMenu }
+    }
+
+    @ViewBuilder
+    private var managementMenu: some View {
+        Menu("阅读状态") {
+            ForEach(ReadingStatus.allCases) { status in
+                Button {
+                    app.library.setStatus(status, code: book.novel.code)
+                } label: {
+                    Label(status.label, systemImage: status.symbol)
+                }
+            }
+        }
+        Button {
+            app.library.togglePinned(code: book.novel.code)
+        } label: {
+            Label(book.isPinned ? "取消置顶" : "置顶", systemImage: "pin")
+        }
+        Button(action: onResetProgress) {
+            Label("重置阅读进度", systemImage: "arrow.counterclockwise")
+        }
+        Divider()
+        Button(action: onBatchManage) {
+            Label("批量管理", systemImage: "checklist")
+        }
+        Divider()
+        Button(role: .destructive) {
+            onClearCache()
+        } label: {
+            Label("清除本书缓存", systemImage: "trash")
+        }
+        Button(role: .destructive, action: onRemove) {
+            Label("移出书架", systemImage: "minus.circle")
+        }
     }
 
     private func managementMetadata(book: ShelfBook,

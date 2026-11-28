@@ -95,6 +95,27 @@ final class GlossaryStore {
         return publicEnabled + privateEnabled
     }
 
+    /// Looks up the entry the reader should edit when the user picks `source`
+    /// from a page. A book-private entry wins over a shared entry with the same
+    /// source, matching translation precedence.
+    func term(matchingSource source: String, novelCode: String?) -> GlossaryTerm? {
+        let needle = normalizedSource(source)
+        guard !needle.isEmpty else { return nil }
+
+        func preferred(_ terms: [GlossaryTerm]) -> GlossaryTerm? {
+            let matches = terms.filter { normalizedSource($0.source) == needle }
+            guard !matches.isEmpty else { return nil }
+            return matches.first {
+                $0.isEnabled && !$0.target.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            } ?? matches[0]
+        }
+
+        if let novelCode, let match = preferred(privateTerms[key(novelCode)] ?? []) {
+            return match
+        }
+        return preferred(publicTerms)
+    }
+
     func glossaryMap(for novelCode: String) -> [String: String] {
         var result: [String: String] = [:]
         for term in publicTerms where isUsable(term) {

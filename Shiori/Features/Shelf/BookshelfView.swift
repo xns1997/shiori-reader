@@ -6,6 +6,7 @@ struct BookshelfView: View {
     @State private var sort: ShelfSort = .recent
     @State private var localQuery = ""
     @State private var pendingRemoval: ShelfBook?
+    @State private var batchRequest: BatchManagementRequest?
 
     private var books: [ShelfBook] {
         var result = app.library.sortedBooks(status: filter, sort: sort)
@@ -62,6 +63,12 @@ struct BookshelfView: View {
                                     Label(book.isPinned ? "取消置顶" : "置顶", systemImage: "pin")
                                 }
                                 Divider()
+                                Button {
+                                    openBatchManager(seededWith: book)
+                                } label: {
+                                    Label("批量管理", systemImage: "checklist")
+                                }
+                                Divider()
                                 Button(role: .destructive) {
                                     pendingRemoval = book
                                 } label: {
@@ -99,11 +106,21 @@ struct BookshelfView: View {
         } message: {
             Text("阅读进度会一并移除；已缓存章节仍保留在设备上。")
         }
+        .sheet(item: $batchRequest) { request in
+            BatchManagementView(initialSelection: request.selection)
+                .id(request.id)
+        }
+    }
+
+    private func openBatchManager(seededWith book: ShelfBook? = nil) {
+        batchRequest = BatchManagementRequest(
+            selection: book.map { Set([$0.novel.code]) } ?? []
+        )
     }
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 13) {
-            HStack(alignment: .top) {
+            HStack(alignment: .top, spacing: 6) {
                 VStack(alignment: .leading, spacing: 7) {
                     Text("我的书架")
                         .font(Typo.display(32))
@@ -111,6 +128,24 @@ struct BookshelfView: View {
                         .tracking(-0.4)
                 }
                 Spacer()
+                Button {
+                    openBatchManager()
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "checklist")
+                            .font(.system(size: 11, weight: .semibold))
+                        Text("批量管理")
+                            .font(.system(size: 11))
+                    }
+                    .foregroundStyle(Palette.inkSecondary)
+                    .padding(.horizontal, 8)
+                    .frame(height: 28)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(PressableStyle(scale: 0.95, dim: 0.85))
+                .macHoverRow(cornerRadius: 8)
+                .help("批量缓存、翻译或整理藏书")
+                .accessibilityLabel("批量管理")
                 Menu {
                     Picker("排序", selection: $sort) {
                         ForEach(ShelfSort.allCases) { item in
