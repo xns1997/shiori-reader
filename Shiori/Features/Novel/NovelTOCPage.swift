@@ -7,6 +7,7 @@ struct NovelTOCPage: View {
     let groups: [ChapterGroup]
     let currentChapterIndex: Int
     let cachedIndexes: Set<Int>
+    let translatedTitles: [Int: String]
     let onSelect: (Int) -> Void
 
     @State private var query = ""
@@ -19,6 +20,8 @@ struct NovelTOCPage: View {
             let chapters = group.chapters.filter {
                 $0.title.localizedCaseInsensitiveContains(trimmed)
                     || String($0.index) == trimmed
+                    || (translatedTitles[$0.index]?
+                        .localizedCaseInsensitiveContains(trimmed) ?? false)
             }
             return chapters.isEmpty ? nil : ChapterGroup(title: group.title, chapters: chapters)
         }
@@ -101,11 +104,20 @@ struct NovelTOCPage: View {
                     .foregroundStyle(chapter.index == currentChapterIndex ? Palette.vermilion : Palette.inkTertiary)
                     .frame(width: 39, alignment: .trailing)
 
-                Text(chapter.title)
-                    .font(.system(size: 14.5))
-                    .foregroundStyle(chapter.index == currentChapterIndex ? Palette.vermilion : Palette.ink)
-                    .lineLimit(2)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(translatedTitles[chapter.index] ?? chapter.title)
+                        .font(.system(size: 14.5))
+                        .foregroundStyle(chapter.index == currentChapterIndex ? Palette.vermilion : Palette.ink)
+                        .lineLimit(2)
+                    if let translated = translatedTitles[chapter.index],
+                       translated != chapter.title {
+                        Text(chapter.title)
+                            .font(.system(size: 11))
+                            .foregroundStyle(Palette.inkTertiary)
+                            .lineLimit(1)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
 
                 if cachedIndexes.contains(chapter.index) {
                     Image(systemName: "arrow.down.circle.fill")

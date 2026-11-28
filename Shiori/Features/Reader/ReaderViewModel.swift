@@ -23,6 +23,9 @@ final class ReaderViewModel {
     private(set) var prefetchTarget: Int?
     /// Whether the next chapter already has a cached translation.
     private(set) var nextChapterHasTranslation = false
+    /// Cached chapter-title translations for the current language, keyed by
+    /// chapter index. The TOC uses this instead of loading every full document.
+    private(set) var translatedChapterTitles: [Int: String] = [:]
 
     var readingMode: ReadingMode
     var translationLanguage: TranslationLanguage
@@ -66,6 +69,47 @@ final class ReaderViewModel {
 
     var chapterTitle: String {
         chapterHeadingTitle ?? "第 \(currentChapterIndex) 话"
+    }
+
+    var translatedNovelTitle: String? {
+        app.library.book(code: novel.code)?.novel.translatedTitle(for: translationLanguage)
+    }
+
+    /// Original in original mode; translated when the reader is showing a
+    /// translated/bilingual view and a title is available.
+    var displayNovelTitle: String {
+        if readingMode != .original, let translatedNovelTitle { return translatedNovelTitle }
+        return novel.title
+    }
+
+    func translatedChapterTitle(for index: Int) -> String? {
+        if index == currentChapterIndex,
+           let translation,
+           translation.chapterIndex == index,
+           let title = translation.translatedTitle?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !title.isEmpty {
+            return title
+        }
+        let title = translatedChapterTitles[index]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return title.isEmpty ? nil : title
+    }
+
+    func displayChapterTitle(for index: Int, original: String) -> String {
+        if readingMode != .original, let translated = translatedChapterTitle(for: index) {
+            return translated
+        }
+        return original
+    }
+
+    var displayChapterTitle: String {
+        displayChapterTitle(for: currentChapterIndex, original: chapterTitle)
+    }
+
+    var displayChapterHeadingTitle: String? {
+        guard readingMode != .original, let translated = translatedChapterTitle(for: currentChapterIndex) else {
+            return chapterHeadingTitle
+        }
+        return translated
     }
 
     var chapterGroupTitle: String? {
@@ -124,15 +168,16 @@ final class ReaderViewModel {
 
         do {
             let detail = try await app.repository.detail(for: novel)
-            novel = detail.novel
             toc = detail.toc
             app.library.updateNovel(detail.novel)
+            novel = app.library.book(code: detail.novel.code)?.novel ?? detail.novel
 
             if !toc.contains(where: { $0.index == currentChapterIndex }) {
                 currentChapterIndex = toc.first?.index ?? 1
             }
             desiredInitialPage = request.pageIndex
             await loadChapter(index: currentChapterIndex, initialPage: request.pageIndex, isInitial: true)
+            Task { await refreshTranslatedChapterTitles() }
         } catch {
             errorMessage = error.localizedDescription
             isLoading = false
@@ -281,6 +326,14 @@ final class ReaderViewModel {
                 translation = result
                 translationIsStale = false
             }
+            if let translatedTitle = result.translatedTitle, !translatedTitle.isEmpty {
+                translatedChapterTitles[targetChapter] = translatedTitle
+            }
+            await app.ensureTranslatedNovelTitle(
+                for: novel,
+                language: language,
+                glossary: result.glossarySnapshot
+            )
             if let added = result.autoGlossaryAdded, added > 0 {
                 app.showToast("翻译完成，补充 \(added) 条私有术语", symbol: "character.book.closed.fill")
             } else {
@@ -379,6 +432,15 @@ final class ReaderViewModel {
                     isPrefetch: true
                 )
                 try await self.app.translationStore.save(result)
+                if let translatedTitle = result.translatedTitle, !translatedTitle.isEmpty {
+                    self.translatedChapterTitles[next.index] = translatedTitle
+                }
+                await self.app.ensureTranslatedNovelTitle(
+                    for: novel,
+                    language: language,
+                    glossary: result.glossarySnapshot,
+                    isPrefetch: true
+                )
                 self.prefetchedThisSession.insert(next.index)
                 await self.refreshNextChapterTranslationState()
                 if self.currentChapterIndex == next.index {
@@ -427,6 +489,7 @@ final class ReaderViewModel {
                     language: translationLanguage
                 )
                 translation = nil
+                translatedChapterTitles.removeValue(forKey: currentChapterIndex)
                 translationIsStale = false
                 if readingMode != .original { readingMode = .original }
                 app.showToast("已清除本章译文", symbol: "trash")
@@ -454,10 +517,20 @@ final class ReaderViewModel {
             language: translationLanguage
         )
         translation = cached
+        if let title = cached?.translatedTitle, !title.isEmpty {
+            translatedChapterTitles[chapter.index] = title
+        }
         translationIsStale = cached?.isStale(
             sourceText: chapter.plainText,
             glossary: app.glossary.glossaryMap(for: novel.code)
         ) ?? false
+    }
+
+    private func refreshTranslatedChapterTitles() async {
+        translatedChapterTitles = await app.translationStore.translatedTitles(
+            code: novel.code,
+            language: translationLanguage
+        )
     }
 
     func finish() {

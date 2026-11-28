@@ -344,6 +344,127 @@ enum TranslationPlanner {
         """
     }
 
+    static func chapterTitlePrompt(title: String,
+                                   index: Int,
+                                   excerpt: String,
+                                   novelTitle: String,
+                                   language: TranslationLanguage,
+                                   glossary: [String: String]) -> String {
+        let glossaryBlock = glossaryBlock(glossary, limit: 60)
+        let contextBlock = excerpt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? ""
+            : """
+
+            【章节开头｜只用于理解标题语境，不要翻译或复述】
+            \(excerpt)
+            """
+        return """
+        请把日文小说《\(novelTitle)》的第 \(index) 话标题翻译成\(language.promptName)。
+
+        【标题】
+        \(title.trimmingCharacters(in: .whitespacesAndNewlines))
+        \(contextBlock)
+        \(glossaryBlock)
+        【要求】
+        1. 只输出翻译后的标题，一行；不要输出原文、引号、书名号、编号列表、解释或“译文：”前缀。
+        2. 保留原标题的话数/序号结构；如果标题本身只有“第\(index)話”这类编号，输出对应语言的编号标题。
+        3. 人名、地名、称号和设定词按术语表；没有收录的专名要自然音译，不要按字面意译。
+        4. 标题要自然、简洁，不添加原文没有的信息，不要保留日文假名。
+
+        【译文】
+        """
+    }
+
+    static func bookTitlePrompt(title: String,
+                                synopsis: String,
+                                genre: String,
+                                language: TranslationLanguage,
+                                glossary: [String: String]) -> String {
+        let glossaryBlock = glossaryBlock(glossary, limit: 60)
+        let trimmedSynopsis = synopsis.trimmingCharacters(in: .whitespacesAndNewlines)
+        let contextBlock = trimmedSynopsis.isEmpty
+            ? ""
+            : """
+
+            【作品简介｜只用于理解标题语境，不要翻译或复述】
+            \(String(trimmedSynopsis.prefix(700)))
+            """
+        return """
+        请把日文小说书名翻译成\(language.promptName)。类型：\(genre)。
+
+        【书名】
+        \(title.trimmingCharacters(in: .whitespacesAndNewlines))
+        \(contextBlock)
+        \(glossaryBlock)
+        【要求】
+        1. 只输出翻译后的书名，一行；不要输出原文、引号、书名号、解释或“译名：”前缀。
+        2. 书名要自然、简洁，保留作品气质与关键意象，不添加原文没有的信息。
+        3. 人名、地名、称号和设定词按术语表；没有收录的专名要自然音译，不要按字面意译。
+        4. 不要保留日文假名；不要输出任何格式说明。
+
+        【译文】
+        """
+    }
+
+    private static func glossaryBlock(_ glossary: [String: String], limit: Int) -> String {
+        guard !glossary.isEmpty else { return "" }
+        let pairs = glossary
+            .sorted { $0.key < $1.key }
+            .prefix(limit)
+            .map { "\($0.key)→\($0.value)" }
+            .joined(separator: "、")
+        return """
+
+        【术语表｜硬性要求】
+        \(pairs)
+        """
+    }
+
+    /// Cleans a one-line title answer from the 2B model. Titles are much
+    /// shorter than paragraphs, so strict echo/label checks are cheap here.
+    static func parseTitle(_ output: String,
+                           language: TranslationLanguage,
+                           source: String) -> String? {
+        var text = stripExampleEcho(output, language: language)
+            .replacingOccurrences(of: "\u{3000}", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        text = text.replacingOccurrences(of: "```", with: "")
+        let lines = text.components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        guard var line = lines.first else { return nil }
+        line = line.replacingOccurrences(
+            of: #"^\s*(?:[-•·*]|\d+[.)、．])\s*"#,
+            with: "",
+            options: .regularExpression
+        )
+        let labels = ["标题：", "标题:", "译名：", "译名:", "书名：", "书名:",
+                      "翻译：", "翻译:", "译文：", "译文:",
+                      "【标题】", "【译名】", "【书名】", "【译文】",
+                      "Title:", "Chapter title:"]
+        for label in labels where line.hasPrefix(label) {
+            line.removeFirst(label.count)
+            line = line.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        line = trimTermQuotes(line)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "「」『』《》\"“”'‘’ "))
+        guard !line.isEmpty,
+              !line.contains("|"),
+              !line.contains("→"),
+              !formatLabels.contains(normalizeTermKey(line)) else { return nil }
+
+        let sourceKey = normalizeTermKey(source)
+        guard normalizeTermKey(line) != sourceKey else { return nil }
+        guard line.count <= max(40, min(180, source.count * 3 + 24)) else { return nil }
+        guard line.range(of: #"[ぁ-んァ-ヶ]"#, options: .regularExpression) == nil else { return nil }
+        if language == .english {
+            guard line.range(of: #"[一-龥ぁ-んァ-ヶ]"#, options: .regularExpression) == nil else {
+                return nil
+            }
+        }
+        return line
+    }
+
     static func termExtractionPrompt(text: String,
                                      novelTitle: String,
                                      language: TranslationLanguage) -> String {

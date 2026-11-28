@@ -13,6 +13,7 @@ struct NovelDetailView: View {
     @State private var expandedGroups: Set<String> = []
     @State private var tocQuery = ""
     @State private var cachedIndexes: Set<Int> = []
+    @State private var translatedChapterTitles: [Int: String] = [:]
     @State private var downloadProgress: (completed: Int, total: Int)?
     @State private var downloadTask: Task<Void, Never>?
     @State private var showGlossary = false
@@ -29,8 +30,17 @@ struct NovelDetailView: View {
     private var targetLanguageBinding: Binding<TranslationLanguage> {
         Binding(
             get: { app.bookTranslationSettings.language(for: currentNovel.code) },
-            set: { app.bookTranslationSettings.set($0, for: currentNovel.code) }
+            set: {
+                app.bookTranslationSettings.set($0, for: currentNovel.code)
+                Task { await refreshTitleTranslations() }
+            }
         )
+    }
+
+    private func translatedTitle(for code: String) -> String? {
+        guard let book = app.library.book(code: code) else { return nil }
+        let language = app.bookTranslationSettings.language(for: code)
+        return book.novel.translatedTitle(for: language)
     }
     private var isSaved: Bool { shelfBook != nil }
 
@@ -110,7 +120,8 @@ struct NovelDetailView: View {
                 NovelTOCPage(
                     groups: detail.groups,
                     currentChapterIndex: currentChapterIndex,
-                    cachedIndexes: cachedIndexes
+                    cachedIndexes: cachedIndexes,
+                    translatedTitles: translatedChapterTitles
                 ) { index in
                     showExpandedTOC = false
                     Task { @MainActor in
@@ -140,6 +151,9 @@ struct NovelDetailView: View {
                 showExpandedTOC = true
             }
             #endif
+        }
+        .onAppear {
+            Task { await refreshTitleTranslations() }
         }
         .onDisappear {
             downloadTask?.cancel()
@@ -344,6 +358,22 @@ struct NovelDetailView: View {
                 .foregroundStyle(Palette.ink)
                 .lineSpacing(2)
                 .fixedSize(horizontal: false, vertical: true)
+
+            if let translated = translatedTitle(for: novel.code), translated != novel.title {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text("译名")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(Palette.vermilion)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 2)
+                        .background(Capsule().fill(Palette.vermilionSoft))
+                    Text(translated)
+                        .font(Typo.literary(13))
+                        .foregroundStyle(Palette.inkSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.top, 1)
+            }
 
             Text(novel.author)
                 .font(Typo.literary(13))
@@ -733,10 +763,19 @@ struct NovelDetailView: View {
                 app.openReader(novel: currentNovel, chapterIndex: chapter.index)
             } label: {
                 HStack(spacing: 6) {
-                    Text(chapter.title)
-                        .font(.system(size: 13))
-                        .foregroundStyle(chapter.index == currentChapterIndex ? Palette.vermilion : Palette.ink)
-                        .lineLimit(1)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(translatedChapterTitles[chapter.index] ?? chapter.title)
+                            .font(.system(size: 13))
+                            .foregroundStyle(chapter.index == currentChapterIndex ? Palette.vermilion : Palette.ink)
+                            .lineLimit(1)
+                        if let translated = translatedChapterTitles[chapter.index],
+                           translated != chapter.title {
+                            Text(chapter.title)
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(Palette.inkTertiary)
+                                .lineLimit(1)
+                        }
+                    }
                     Spacer()
                     if cachedIndexes.contains(chapter.index) {
                         Image(systemName: "arrow.down.circle.fill")
@@ -769,6 +808,8 @@ struct NovelDetailView: View {
             let chapters = group.chapters.filter {
                 $0.title.localizedCaseInsensitiveContains(trimmed)
                     || String($0.index) == trimmed
+                    || (translatedChapterTitles[$0.index]?
+                        .localizedCaseInsensitiveContains(trimmed) ?? false)
             }
             return chapters.isEmpty ? nil : ChapterGroup(title: group.title, chapters: chapters)
         }
@@ -823,6 +864,14 @@ struct NovelDetailView: View {
 
     // MARK: Data
 
+    private func refreshTitleTranslations() async {
+        let code = currentNovel.code
+        let language = app.bookTranslationSettings.language(for: code)
+        let titles = await app.translationStore.translatedTitles(code: code, language: language)
+        guard currentNovel.code == code else { return }
+        translatedChapterTitles = titles
+    }
+
     private func load(refresh: Bool = false) async {
         isLoading = true
         errorMessage = nil
@@ -831,6 +880,7 @@ struct NovelDetailView: View {
             detail = loaded
             app.library.updateNovel(loaded.novel)
             cachedIndexes = Set(await app.chapterCache.cachedIndexes(code: loaded.novel.code))
+            await refreshTitleTranslations()
             if expandedGroups.isEmpty {
                 let currentGroup = loaded.chapter(at: currentChapterIndex)?.group
                     ?? loaded.groups.first?.title

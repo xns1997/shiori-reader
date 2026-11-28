@@ -13,7 +13,10 @@ struct ReaderTOCDrawer: View {
         guard !trimmed.isEmpty else { return viewModel.chapterGroups }
         return viewModel.chapterGroups.compactMap { group in
             let filtered = group.chapters.filter {
-                $0.title.localizedCaseInsensitiveContains(trimmed) || String($0.index) == trimmed
+                $0.title.localizedCaseInsensitiveContains(trimmed)
+                    || String($0.index) == trimmed
+                    || (viewModel.translatedChapterTitle(for: $0.index)?
+                        .localizedCaseInsensitiveContains(trimmed) ?? false)
             }
             return filtered.isEmpty ? nil : ChapterGroup(title: group.title, chapters: filtered)
         }
@@ -142,6 +145,17 @@ struct ReaderTOCDrawer: View {
         )
     }
 
+    private func titleLines(for chapter: TOCChapter) -> (primary: String, secondary: String?) {
+        let translated = viewModel.translatedChapterTitle(for: chapter.index)
+        guard let translated, translated != chapter.title else {
+            return (chapter.title, nil)
+        }
+        if viewModel.readingMode == .original {
+            return (chapter.title, translated)
+        }
+        return (translated, chapter.title)
+    }
+
     private func chapterRow(_ chapter: TOCChapter) -> some View {
         Button {
             Task {
@@ -154,10 +168,19 @@ struct ReaderTOCDrawer: View {
                     .font(.system(size: 11, weight: .medium, design: .monospaced))
                     .foregroundStyle(chapter.index == viewModel.currentChapterIndex ? Palette.vermilion : Palette.inkTertiary)
                     .frame(width: 30, alignment: .trailing)
-                Text(chapter.title)
-                    .font(.system(size: 13))
-                    .foregroundStyle(chapter.index == viewModel.currentChapterIndex ? Palette.vermilion : Palette.ink)
-                    .lineLimit(2)
+                VStack(alignment: .leading, spacing: 2) {
+                    let lines = titleLines(for: chapter)
+                    Text(lines.primary)
+                        .font(.system(size: 13))
+                        .foregroundStyle(chapter.index == viewModel.currentChapterIndex ? Palette.vermilion : Palette.ink)
+                        .lineLimit(2)
+                    if let secondary = lines.secondary {
+                        Text(secondary)
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(Palette.inkTertiary)
+                            .lineLimit(1)
+                    }
+                }
                 Spacer(minLength: 4)
                 if chapter.index == viewModel.currentChapterIndex {
                     Text("读到这里")

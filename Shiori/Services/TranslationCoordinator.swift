@@ -9,6 +9,7 @@ final class TranslationCoordinator {
         case preparingModel
         case readingForTerms
         case resolvingTerms
+        case translatingTitle
         case translating
         case extractingTerms
         case finished
@@ -16,7 +17,7 @@ final class TranslationCoordinator {
 
         var isBusy: Bool {
             switch self {
-            case .preparingModel, .readingForTerms, .resolvingTerms, .translating, .extractingTerms: true
+            case .preparingModel, .readingForTerms, .resolvingTerms, .translatingTitle, .translating, .extractingTerms: true
             default: false
             }
         }
@@ -27,6 +28,7 @@ final class TranslationCoordinator {
             case .preparingModel: "正在加载本地模型…"
             case .readingForTerms: "正在通读原文、整理术语…"
             case .resolvingTerms: "正在补全本书私有术语…"
+            case .translatingTitle: "正在翻译标题…"
             case .translating: "正在翻译…"
             case .extractingTerms: "正在提取术语…"
             case .finished: "完成"
@@ -585,6 +587,22 @@ final class TranslationCoordinator {
             // Only inject terms that actually occur in this chapter; the full
             // map is still stored for cache validation.
             let promptGlossary = glossary.filter { fullText.contains($0.key) }
+
+            // Title translation deliberately comes after term resolution: the
+            // chapter title often contains a name or a setting term that only
+            // becomes translatable once the private glossary exists.
+            activity = .translatingTitle
+            progress = 0.465
+            progressText = "翻译章节标题…"
+            let translatedTitle = await resolveChapterTitle(
+                chapter: chapter,
+                novel: novel,
+                language: language,
+                glossary: glossary,
+                serial: serial
+            )
+            try ensureAgentActive(serial)
+
             let unitsPlan = TranslationPlanner.chunks(for: paragraphs, maxCharacters: pageBudget)
             guard !unitsPlan.isEmpty else { throw TranslationError.invalidResponse }
 
@@ -716,6 +734,7 @@ final class TranslationCoordinator {
             )
             result.sourceDigest = CacheDigest.text(chapter.plainText)
             result.glossaryDigest = CacheDigest.glossary(glossary)
+            result.translatedTitle = translatedTitle
             result.units = units
             result.pageCharacterBudget = pageBudget
             result.agentVersion = TranslationPlanner.currentAgentVersion
@@ -772,6 +791,105 @@ final class TranslationCoordinator {
             searchStart = range.upperBound
         }
         return snippets.joined(separator: " … ")
+    }
+
+    /// Translates the book title independently from the chapter body. The
+    /// caller only invokes this when the current language has no title yet.
+    func translateNovelTitle(novel: Novel,
+                             language: TranslationLanguage,
+                             glossary: [String: String],
+                             modelName: String,
+                             isPrefetch: Bool = false) async throws -> String? {
+        guard modelStore.model != nil else { throw TranslationError.noModel }
+        guard !activity.isBusy else { throw TranslationError.cancelled }
+        activityIsPrefetch = isPrefetch
+        defer { activityIsPrefetch = false }
+        let serial = generationSerial
+        cancelled = false
+        lastError = nil
+        try await prepareModel()
+        try ensureAgentActive(serial)
+
+        let sourceTitle = novel.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !sourceTitle.isEmpty else {
+            activity = .finished
+            progress = 1
+            return nil
+        }
+
+        activity = .translatingTitle
+        progress = 0.5
+        progressText = "翻译书名…"
+        let context = sourceTitle + "\n" + novel.synopsis
+        let titleGlossary = glossary.filter { context.contains($0.key) }
+        let prompt = TranslationPlanner.bookTitlePrompt(
+            title: sourceTitle,
+            synopsis: novel.synopsis,
+            genre: novel.genreLabel,
+            language: language,
+            glossary: titleGlossary
+        )
+        do {
+            let output = try await backend.generate(prompt: prompt, maxTokens: 128)
+            try ensureAgentActive(serial)
+            let translated = TranslationPlanner.parseTitle(
+                output,
+                language: language,
+                source: sourceTitle
+            )
+            activity = .finished
+            progress = 1
+            progressText = "翻译完成"
+            return translated
+        } catch is CancellationError {
+            activity = .idle
+            throw TranslationError.cancelled
+        } catch {
+            if cancelled || serial != generationSerial {
+                activity = .idle
+                throw TranslationError.cancelled
+            }
+            activity = .failed(error.localizedDescription)
+            lastError = error.localizedDescription
+            throw error
+        }
+    }
+
+    private func resolveChapterTitle(chapter: Chapter,
+                                     novel: Novel,
+                                     language: TranslationLanguage,
+                                     glossary: [String: String],
+                                     serial: Int) async -> String? {
+        let sourceTitle = chapter.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !sourceTitle.isEmpty else { return nil }
+        if ChapterTitleResolver.isBare(sourceTitle, index: chapter.index) {
+            return language.chapterLabel(index: chapter.index)
+        }
+        let excerpt = String(chapter.plainText.prefix(700))
+        let context = sourceTitle + "\n" + excerpt
+        let titleGlossary = glossary.filter { context.contains($0.key) }
+        let prompt = TranslationPlanner.chapterTitlePrompt(
+            title: sourceTitle,
+            index: chapter.index,
+            excerpt: excerpt,
+            novelTitle: novel.title,
+            language: language,
+            glossary: titleGlossary
+        )
+        do {
+            let output = try await backend.generate(prompt: prompt, maxTokens: 128)
+            try ensureAgentActive(serial)
+            return TranslationPlanner.parseTitle(
+                output,
+                language: language,
+                source: sourceTitle
+            )
+        } catch is CancellationError {
+            return nil
+        } catch {
+            // A bad title answer must never fail the chapter translation.
+            return nil
+        }
     }
 
     private func translateUnitOutputs(_ chunk: TranslationChunk,

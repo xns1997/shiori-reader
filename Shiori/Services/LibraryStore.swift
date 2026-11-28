@@ -77,7 +77,29 @@ final class LibraryStore {
 
     func updateNovel(_ novel: Novel) {
         guard let index = books.firstIndex(where: { $0.novel.code == novel.code }) else { return }
-        books[index].novel = novel
+        var merged = novel
+        // Fresh API metadata never contains a title translation; keep the
+        // independent field until a new one is generated for another language.
+        if merged.translatedTitle == nil {
+            merged.translatedTitle = books[index].novel.translatedTitle
+            merged.translatedTitleLanguage = books[index].novel.translatedTitleLanguage
+        }
+        books[index].novel = merged
+        scheduleSave()
+    }
+
+    func setTranslatedTitle(_ title: String,
+                            language: TranslationLanguage,
+                            code: String) {
+        guard let index = books.firstIndex(where: {
+            $0.novel.code.uppercased() == code.uppercased()
+        }) else { return }
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        guard books[index].novel.translatedTitle != trimmed
+            || books[index].novel.translatedTitleLanguage != language else { return }
+        books[index].novel.translatedTitle = trimmed
+        books[index].novel.translatedTitleLanguage = language
         scheduleSave()
     }
 

@@ -92,6 +92,32 @@ final class AppEnvironment {
         toast = ToastMessage(text: text, symbol: symbol)
     }
 
+    /// Best-effort book title translation, generated after a chapter's
+    /// glossary has been resolved. Missing/failed titles must not block reading.
+    func ensureTranslatedNovelTitle(for novel: Novel,
+                                    language: TranslationLanguage,
+                                    glossary: [String: String],
+                                    isPrefetch: Bool = false) async {
+        guard modelStore.isInstalled,
+              library.book(code: novel.code)?.novel.translatedTitle(for: language) == nil else {
+            return
+        }
+        let modelName = modelStore.model?.displayName ?? "Index-Translate-2B"
+        do {
+            if let title = try await translation.translateNovelTitle(
+                novel: novel,
+                language: language,
+                glossary: glossary,
+                modelName: modelName,
+                isPrefetch: isPrefetch
+            ) {
+                library.setTranslatedTitle(title, language: language, code: novel.code)
+            }
+        } catch {
+            // A title is metadata, not reading content; keep the failure quiet.
+        }
+    }
+
     func addToShelf(_ novel: Novel, status: ReadingStatus = .planned) {
         if library.contains(novel.code) {
             showToast("已在书架中", symbol: "books.vertical.fill")

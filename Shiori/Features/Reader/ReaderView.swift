@@ -456,7 +456,7 @@ struct ReaderScreen: View {
             fullText: displayText,
             typography: typography,
             chapterIndex: viewModel.currentChapterIndex,
-            chapterTitle: viewModel.chapterHeadingTitle,
+            chapterTitle: viewModel.displayChapterHeadingTitle,
             openingHeight: metrics.chapterOpeningHeight,
             pageOffset: pageOffset,
             pageIndex: $pageIndex,
@@ -516,11 +516,11 @@ struct ReaderScreen: View {
                     .accessibilityLabel("返回")
 
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(viewModel.novel.title)
+                        Text(viewModel.displayNovelTitle)
                             .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(theme.secondaryText)
                             .lineLimit(1)
-                        Text(bridge == nil ? viewModel.chapterTitle : "上一章 · \(viewModel.chapterTitle)")
+                        Text(bridge == nil ? viewModel.displayChapterTitle : "上一章 · \(viewModel.displayChapterTitle)")
                             .font(.system(size: 13.5, weight: .semibold, design: .serif))
                             .foregroundStyle(theme.chromeTint)
                             .lineLimit(1)
@@ -878,7 +878,7 @@ struct ReaderScreen: View {
         if viewModel.readingMode == .bilingual {
             return "\(viewModel.translation?.language.promptName ?? "对照") · 左右对照"
         }
-        return viewModel.chapterTitle
+        return viewModel.displayChapterTitle
     }
 
     private func hiddenFooter(metrics: LayoutMetrics) -> some View {
@@ -1062,7 +1062,7 @@ struct ReaderScreen: View {
                 Text("读到这里了")
                     .font(Typo.display(25))
                     .foregroundStyle(theme.text)
-                Text("《\(viewModel.novel.title)》已经读到最后一话。")
+                Text("《\(viewModel.displayNovelTitle)》已经读到最后一话。")
                     .font(.system(size: 12.5))
                     .foregroundStyle(theme.secondaryText)
                     .multilineTextAlignment(.center)
@@ -1317,15 +1317,18 @@ struct ReaderScreen: View {
 
             let prepared = ChapterBridge(
                 previousChapterIndex: sourceChapter,
-                previousTitle: viewModel.chapterTitle,
+                previousTitle: viewModel.displayChapterTitle,
                 previousText: displayText,
                 previousSlice: lastSlice,
                 previousPageNumber: pages.count,
                 nextChapterIndex: nextEntry.index,
-                nextTitle: ChapterTitleResolver.displayTitle(
-                    loaded: nextChapter.title,
-                    toc: nextEntry.title,
-                    index: nextEntry.index
+                nextTitle: viewModel.displayChapterTitle(
+                    for: nextEntry.index,
+                    original: ChapterTitleResolver.displayTitle(
+                        loaded: nextChapter.title,
+                        toc: nextEntry.title,
+                        index: nextEntry.index
+                    ) ?? nextEntry.title
                 ),
                 nextText: nextText,
                 nextFirstSlice: first,
@@ -1435,7 +1438,7 @@ struct ReaderScreen: View {
             "\(viewModel.currentChapterIndex)",
             viewModel.chapter?.fetchedAt.timeIntervalSince1970.description ?? "none",
             viewModel.readingMode.rawValue,
-            viewModel.chapterHeadingTitle ?? "",
+            viewModel.displayChapterHeadingTitle ?? "",
             viewModel.translation?.createdAt.timeIntervalSince1970.description ?? "none",
             "\(fontSize)", "\(lineSpacing)", typefaceRaw, themeRaw,
             "\(Int(metrics.contentSize.width))x\(Int(metrics.contentSize.height))",

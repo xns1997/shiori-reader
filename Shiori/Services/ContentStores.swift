@@ -373,6 +373,28 @@ actor TranslationStore {
         }.sorted()
     }
 
+    /// Lightweight title index for the TOC. Reading every full translation
+    /// document would be wasteful; extract just the fields needed here.
+    func translatedTitles(code: String, language: TranslationLanguage) -> [Int: String] {
+        guard let contents = try? fileManager.contentsOfDirectory(
+            at: directory(for: code),
+            includingPropertiesForKeys: nil
+        ) else { return [:] }
+        let suffix = "-\(language.code)"
+        var result: [Int: String] = [:]
+        for url in contents where url.pathExtension == "json" {
+            let stem = url.deletingPathExtension().lastPathComponent
+            guard stem.hasSuffix(suffix),
+                  let index = Int(stem.dropLast(suffix.count)),
+                  let data = try? Data(contentsOf: url),
+                  let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let title = object["translatedTitle"] as? String else { continue }
+            let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { result[index] = trimmed }
+        }
+        return result
+    }
+
     func remove(code: String, index: Int, language: TranslationLanguage) throws {
         let url = fileURL(code: code, index: index, language: language)
         guard fileManager.fileExists(atPath: url.path) else { return }

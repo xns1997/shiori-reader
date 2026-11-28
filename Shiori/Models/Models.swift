@@ -71,6 +71,10 @@ enum GenreCatalog {
 struct Novel: Identifiable, Codable, Hashable, Sendable {
     var code: String
     var title: String
+    /// Independent translated title for the app's current target language.
+    /// The source title is never overwritten.
+    var translatedTitle: String? = nil
+    var translatedTitleLanguage: TranslationLanguage? = nil
     var author: String
     var synopsis: String
     var keywords: [String]
@@ -95,6 +99,13 @@ struct Novel: Identifiable, Codable, Hashable, Sendable {
     var id: String { code }
     var genreLabel: String { genreName ?? GenreCatalog.name(for: genreCode ?? bigGenre.rawValue * 100) }
     var readingMinutes: Int { max(1, characterCount / 450) }
+
+    /// A translated title is only valid for the language it was generated in.
+    func translatedTitle(for language: TranslationLanguage) -> String? {
+        guard translatedTitleLanguage == language else { return nil }
+        let trimmed = translatedTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmed.isEmpty ? nil : trimmed
+    }
 
     var webURL: URL {
         var components = URLComponents()
@@ -381,6 +392,14 @@ enum TranslationLanguage: String, Codable, CaseIterable, Identifiable, Sendable 
         case .english: "en"
         }
     }
+
+    func chapterLabel(index: Int) -> String {
+        switch self {
+        case .simplifiedChinese: "第 \(index) 话"
+        case .traditionalChinese: "第 \(index) 話"
+        case .english: "Chapter \(index)"
+        }
+    }
 }
 
 enum ReadingMode: String, CaseIterable, Identifiable, Sendable {
@@ -418,6 +437,9 @@ struct ChapterTranslation: Codable, Hashable, Sendable {
     var chapterIndex: Int
     var language: TranslationLanguage
     var paragraphs: [TranslatedParagraph]
+    /// Title translation generated after the chapter glossary is resolved.
+    /// Optional so translations cached before this step stay decodable.
+    var translatedTitle: String? = nil
     var glossarySnapshot: [String: String]
     var modelName: String
     var createdAt: Date
