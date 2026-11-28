@@ -193,6 +193,16 @@ struct NovelDetailView: View {
         )
         #endif
         .overlay(alignment: .bottom) { bottomOverlay }
+        .onChange(of: app.readerRequest) { _, request in
+            // Handing over to the reader resets this page's transient UI: the
+            // selection mode and any run card must not linger underneath.
+            guard request != nil else { return }
+            withAnimation(.easeInOut(duration: 0.18)) {
+                isSelectingChapters = false
+                chapterSelection.clear()
+                bookOps.dismissNotice()
+            }
+        }
         .onChange(of: bookOps.finishedRuns) { _, _ in
             chapterSelection.clear()
             Task { await refreshTitleTranslations() }

@@ -147,6 +147,7 @@ struct ReaderScreen: View {
             viewModel: viewModel,
             operations: chapterBatch,
             isChromeVisible: chromeVisible,
+            isTOCVisible: showTOCPage,
             metrics: metrics
         )
         .zIndex(5)
@@ -438,6 +439,9 @@ struct ReaderScreen: View {
             .frame(width: metrics.spreadWidth, alignment: .center)
             .padding(.top, metrics.topInset)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            // Opaque: this page replaces the live one, and without it the
+            // previous chapter's last page showed through as doubled text.
+            .background(ReaderPagePaper(theme: theme))
             .contentShape(Rectangle())
             .gesture(
                 DragGesture(minimumDistance: 24)
@@ -2403,10 +2407,16 @@ struct ReaderTranslationCapsule: View {
     let viewModel: ReaderViewModel
     let operations: BatchLibraryOperations
     let isChromeVisible: Bool
+    let isTOCVisible: Bool
     let metrics: LayoutMetrics
 
     @Environment(AppEnvironment.self) private var app
     @AppStorage("reader.theme") private var themeRaw = ReaderTheme.washi.rawValue
+
+    /// Wide enough for a full sentence on iPad, still bounded on a phone.
+    private var maxCapsuleWidth: CGFloat {
+        min(460, max(240, metrics.size.width * 0.62))
+    }
 
     private var theme: ReaderTheme { ReaderTheme(rawValue: themeRaw) ?? .washi }
 
@@ -2419,7 +2429,12 @@ struct ReaderTranslationCapsule: View {
                     .padding(.trailing, max(14, metrics.chromeTrailing))
             }
         }
-        .padding(.bottom, max(118, metrics.safeArea.bottom + 104))
+        // Docked into the chrome band so it never covers body text or the page
+        // numbers in the margin; with the chrome hidden it drops to the very
+        // bottom of the safe area.
+        .padding(.bottom, isChromeVisible
+                 ? max(56, metrics.safeArea.bottom + 46)
+                 : max(14, metrics.safeArea.bottom + 8))
         .transition(.opacity)
         .animation(.easeInOut(duration: 0.18), value: operations.isRunning)
         .animation(.easeInOut(duration: 0.18), value: app.translation.activity)
@@ -2431,7 +2446,11 @@ struct ReaderTranslationCapsule: View {
 
     @ViewBuilder
     private var content: some View {
-        if operations.isRunning {
+        // The drawer footer already reports range progress and results; showing
+        // both at once was duplicate state.
+        if isTOCVisible, operations.isRunning || operations.notice != nil {
+            EmptyView()
+        } else if operations.isRunning {
             batchCapsule
         } else if app.translation.activity.isBusy {
             chapterCapsule
@@ -2462,10 +2481,11 @@ struct ReaderTranslationCapsule: View {
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(theme.accent)
                 .buttonStyle(.plain)
+                .fixedSize()
         }
         .padding(.horizontal, 13)
         .padding(.vertical, 8)
-        .frame(maxWidth: 280, alignment: .leading)
+        .frame(maxWidth: maxCapsuleWidth, alignment: .leading)
         .background(.regularMaterial, in: Capsule())
         .overlay(Capsule().stroke(theme.secondaryText.opacity(0.18), lineWidth: 0.6))
     }
@@ -2572,7 +2592,7 @@ struct ReaderTranslationCapsule: View {
         }
         .padding(.horizontal, 13)
         .padding(.vertical, 8)
-        .frame(maxWidth: 260, alignment: .leading)
+        .frame(maxWidth: maxCapsuleWidth, alignment: .leading)
         .background(.regularMaterial, in: Capsule())
         .overlay(Capsule().stroke(theme.secondaryText.opacity(0.18), lineWidth: 0.6))
     }
@@ -2609,7 +2629,7 @@ struct ReaderTranslationCapsule: View {
         }
         .padding(.horizontal, 13)
         .padding(.vertical, 8)
-        .frame(maxWidth: 260, alignment: .leading)
+        .frame(maxWidth: maxCapsuleWidth, alignment: .leading)
         .background(.regularMaterial, in: Capsule())
         .overlay(Capsule().stroke(theme.secondaryText.opacity(0.18), lineWidth: 0.6))
     }

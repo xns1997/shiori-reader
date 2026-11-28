@@ -77,9 +77,9 @@ git clone https://github.com/xns1997/shiori-reader.git
 6. **目标语言按书设置**：在作品简介页选择目标语言，按作品保存在 `UserDefaults` 的 `translation.bookLanguages` 中；打开阅读器、生成译文和读取译文缓存都使用该设置。对照模式以原文的 CoreText 分页为单位，与原文模式共享页边界和页码；译文模式使用自身目标文本分页。
 7. **阅读器内联控制**：底部提供“原文 / 译文 / 对照”三段开关；翻译按钮与全部翻译进度合并到右下角一个胶囊里——空闲时是“翻译本章 / 翻译下一话”，翻译中变成单条进度（第几话、已完成 / 总数、还剩多少话）并可随时取消；范围任务的进度同样落在这个胶囊上。没有译文时点击“译文 / 对照”会自动开始翻译（需已安装模型），已有译文则立即切换；术语更新后按钮会显示“更新术语后重译”。
 
-| 阅读器 · 翻译胶囊 | 翻译进行中 |
+| 阅读器 · 翻译胶囊 | 章节选择 |
 | --- | --- |
-| ![翻译胶囊](Screenshots/translation-capsule.jpg) | ![翻译进度](Screenshots/translation-capsule-progress.jpg) |
+| ![翻译胶囊](Screenshots/translation-capsule.jpg) | ![章节选择](Screenshots/reader-toc-selection.jpg) |
 
 ### 译文缓存结构
 
