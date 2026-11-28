@@ -71,6 +71,12 @@ final class BatchLibraryOperations {
     private(set) var headline = ""
     private(set) var detail = ""
     private(set) var progress: Double = 0
+    /// Chapter currently being processed by a chapter-selection run, for the
+    /// reader capsule's "which chapter" line.
+    private(set) var currentChapterIndex: Int?
+    /// Completed and expected step counts, for a compact "3 / 20 话" readout.
+    var completedStepsCount: Int { completedSteps }
+    var expectedStepsCount: Int { max(1, expectedSteps) }
     private(set) var notice: Notice?
     /// Incremented when a run finishes so the sheet can refresh local counts.
     private(set) var finishedRuns = 0
@@ -572,6 +578,7 @@ final class BatchLibraryOperations {
             }
             headline = "缓存《\(book.novel.title)》"
             detail = "第 \(offset + 1) / \(chapters.count) 话 · 已缓存 \(cached) 话"
+            currentChapterIndex = chapter.index
             if await app.chapterCache.has(code: book.novel.code, index: chapter.index) {
                 cached += 1
                 consecutiveFailures = 0
@@ -676,6 +683,7 @@ final class BatchLibraryOperations {
             }
             headline = "翻译《\(book.novel.title)》"
             detail = "第 \(offset + 1) / \(chapters.count) 话 · 已翻译 \(translated) 话"
+            currentChapterIndex = reference.index
             do {
                 if await app.translationStore.has(
                     code: book.novel.code,
@@ -833,6 +841,7 @@ final class BatchLibraryOperations {
         progress = 0
         completedSteps = 0
         expectedSteps = 1
+        currentChapterIndex = nil
         notice = nil
     }
 

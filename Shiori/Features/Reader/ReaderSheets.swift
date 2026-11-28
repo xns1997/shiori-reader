@@ -6,11 +6,13 @@ struct ReaderTOCDrawer: View {
     let viewModel: ReaderViewModel
     let onClose: () -> Void
     @Environment(AppEnvironment.self) private var app
+    /// Owned by the reader so the bottom-right capsule can show a run's progress
+    /// even after the drawer closes.
+    let operations: BatchLibraryOperations
     @State private var query = ""
     @State private var dragOffset: CGFloat = 0
     @State private var selection = ChapterSelection()
     @State private var isSelecting = false
-    @State private var bookOps = BatchLibraryOperations()
 
     private var groups: [ChapterGroup] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -90,7 +92,7 @@ struct ReaderTOCDrawer: View {
                             }
                         }
                     }
-                    if isSelecting || bookOps.isRunning || bookOps.notice != nil {
+                    if isSelecting || operations.isRunning || operations.notice != nil {
                         PageRule().opacity(0.55)
                         selectionFooter
                     }
@@ -103,7 +105,7 @@ struct ReaderTOCDrawer: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         }
-        .onChange(of: bookOps.finishedRuns) { _, _ in
+        .onChange(of: operations.finishedRuns) { _, _ in
             selection.clear()
         }
     }
@@ -173,34 +175,34 @@ struct ReaderTOCDrawer: View {
     @ViewBuilder
     private var selectionFooter: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if bookOps.isRunning {
+            if operations.isRunning {
                 HStack(spacing: 9) {
                     ProgressView()
                         .controlSize(.mini)
                         .tint(Palette.vermilion)
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(bookOps.headline)
+                        Text(operations.headline)
                             .font(.system(size: 11.5, weight: .semibold))
                             .foregroundStyle(Palette.ink)
                             .lineLimit(1)
-                        if !bookOps.detail.isEmpty {
-                            Text(bookOps.detail)
+                        if !operations.detail.isEmpty {
+                            Text(operations.detail)
                                 .font(.system(size: 10.5))
                                 .foregroundStyle(Palette.inkTertiary)
                                 .lineLimit(1)
                         }
                     }
                     Spacer(minLength: 6)
-                    Button("取消") { bookOps.cancel() }
+                    Button("取消") { operations.cancel() }
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(Palette.vermilion)
                         .buttonStyle(.plain)
-                        .disabled(bookOps.isCancelling)
+                        .disabled(operations.isCancelling)
                         .accessibilityLabel("取消本次任务")
                 }
-                ProgressView(value: min(max(bookOps.progress, 0), 1))
+                ProgressView(value: min(max(operations.progress, 0), 1))
                     .tint(Palette.vermilion)
-            } else if let notice = bookOps.notice {
+            } else if let notice = operations.notice {
                 HStack(alignment: .top, spacing: 8) {
                     Image(systemName: notice.symbol)
                         .foregroundStyle(notice.isWarning ? Palette.vermilion : Palette.inkSecondary)
@@ -214,7 +216,7 @@ struct ReaderTOCDrawer: View {
                             .lineLimit(3)
                     }
                     Spacer(minLength: 6)
-                    Button("关闭") { bookOps.dismissNotice() }
+                    Button("关闭") { operations.dismissNotice() }
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(Palette.vermilion)
                         .buttonStyle(.plain)
@@ -251,7 +253,7 @@ struct ReaderTOCDrawer: View {
                         Label("缓存所选", systemImage: "arrow.down.to.line")
                     }
                     .buttonStyle(SecondaryButtonStyle())
-                    .disabled(selection.isEmpty || bookOps.isRunning)
+                    .disabled(selection.isEmpty || operations.isRunning)
 
                     Button {
                         translateSelected()
@@ -259,7 +261,7 @@ struct ReaderTOCDrawer: View {
                         Label("翻译所选", systemImage: "character.bubble")
                     }
                     .buttonStyle(PrimaryButtonStyle())
-                    .disabled(selection.isEmpty || bookOps.isRunning)
+                    .disabled(selection.isEmpty || operations.isRunning)
                 }
             }
         }
@@ -279,7 +281,7 @@ struct ReaderTOCDrawer: View {
     private func cacheSelected() {
         let chapters = selectedChapters
         guard !chapters.isEmpty else { return }
-        bookOps.startCaching(
+        operations.startCaching(
             chapters: chapters,
             book: ShelfBook.new(viewModel.novel),
             app: app
@@ -292,7 +294,7 @@ struct ReaderTOCDrawer: View {
         // The pipeline is single-tenant: a run started while the current chapter
         // is still translating would be cancelled immediately.
         guard !app.translation.activity.isBusy else {
-            bookOps.announce(.init(
+            operations.announce(.init(
                 symbol: "hourglass",
                 title: "正在翻译其他章节",
                 detail: "请等当前翻译结束后再开始。",
@@ -300,7 +302,7 @@ struct ReaderTOCDrawer: View {
             ))
             return
         }
-        bookOps.startTranslating(
+        operations.startTranslating(
             chapters: chapters,
             book: ShelfBook.new(viewModel.novel),
             app: app

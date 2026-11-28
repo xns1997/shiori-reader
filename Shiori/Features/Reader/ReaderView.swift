@@ -31,6 +31,10 @@ struct ReaderScreen: View {
     @State private var bridge: ChapterBridge?
     @State private var isPreparingBridge = false
     @State private var bridgePrepTask: Task<Void, Never>?
+    /// Chapter-range cache/translate runs started from the TOC drawer. Owned here
+    /// so the floating capsule keeps showing their progress after the drawer
+    /// closes.
+    @State private var chapterBatch = BatchLibraryOperations()
     @State private var bridgePrepCancelled = false
     @State private var pendingBridgeOffsetChapter: Int?
     @State private var bridgeSuppressedChapter: Int?
@@ -93,237 +97,7 @@ struct ReaderScreen: View {
 
     var body: some View {
         GeometryReader { proxy in
-            let allowsWide = WideLayoutPolicy.allowsWide(
-                horizontal: horizontalSizeClass,
-                vertical: verticalSizeClass
-            )
-            let metrics = LayoutMetrics(
-                size: proxy.size,
-                safeArea: proxy.safeAreaInsets,
-                allowsWide: allowsWide
-            )
-            ZStack {
-                ReaderPagePaper(theme: theme).ignoresSafeArea()
-
-                if let chapter = viewModel.chapter {
-                    readingLayer(chapter: chapter, metrics: metrics)
-                        .opacity(viewModel.isLoading ? 0 : 1)
-                        // opacity(0) still hit-tests: the previous chapter kept
-                        // receiving taps and swipes while the next one loaded.
-                        .allowsHitTesting(!viewModel.isLoading)
-                        .id(viewModel.readingMode)
-                        .transition(.opacity)
-                    if let bridge {
-                        bridgeLayer(bridge, metrics: metrics)
-                            .transition(.opacity)
-                            .zIndex(6)
-                    }
-                    if viewModel.isLoading {
-                        loadingOverlay
-                    }
-                } else if viewModel.isLoading {
-                    loadingOverlay
-                } else if let error = viewModel.errorMessage {
-                    errorOverlay(message: error)
-                } else {
-                    loadingOverlay
-                }
-
-                if let message = translationErrorMessage {
-                    translationErrorBanner(message: message)
-                }
-
-                if let message = readerErrorMessage {
-                    readerErrorBanner(message: message)
-                }
-
-                if let failure = actionFailure {
-                    actionFailureBanner(failure)
-                }
-
-                if app.translation.activity.isBusy {
-                    translationProgressPill(metrics: metrics)
-                }
-
-                if isPreparingBridge {
-                    bridgeLoadingPill(metrics: metrics)
-                }
-
-                chromeOverlay(metrics: metrics)
-                    .opacity(chromeVisible ? 1 : 0)
-                    .allowsHitTesting(chromeVisible)
-                    .animation(.spring(response: 0.34, dampingFraction: 0.92), value: chromeVisible)
-
-                if !chromeVisible, viewModel.chapter != nil {
-                    hiddenFooter(metrics: metrics)
-                }
-
-                if showEndCard {
-                    endCard(metrics: metrics)
-                }
-
-                if showTOCPage {
-                    ReaderTOCDrawer(viewModel: viewModel) {
-                        showTOCPage = false
-                    }
-                    .transition(.move(edge: .leading).combined(with: .opacity))
-                    .zIndex(30)
-                }
-
-                // A separate child keeps this already-huge body expression
-                // type-checkable. The reader is a separate presentation, so the
-                // root-level toast host is never visible from in here.
-                ReaderToastLayer()
-                    .zIndex(40)
-            }
-            .sheet(item: $glossaryEditorRequest) { request in
-                GlossaryTermEditor(
-                    term: request.term,
-                    defaultNovelCode: viewModel.novel.code,
-                    isNew: request.isNew
-                ) { term in
-                    if request.isNew {
-                        app.glossary.add(term)
-                        app.showToast("已加入术语表 · \(term.source)", symbol: "character.book.closed.fill")
-                    } else {
-                        app.glossary.update(term)
-                        app.showToast("术语已更新 · \(term.source)", symbol: "character.book.closed.fill")
-                    }
-                    viewModel.refreshTranslationStaleness()
-                }
-                .environment(app)
-            }
-            .animation(.easeInOut(duration: 0.22), value: showTOCPage)
-            .animation(
-                reduceMotion ? .easeOut(duration: 0.12) : .easeOut(duration: 0.18),
-                value: viewModel.readingMode
-            )
-            .animation(
-                reduceMotion ? .easeOut(duration: 0.12) : .easeOut(duration: 0.16),
-                value: translationErrorMessage
-            )
-            .animation(
-                reduceMotion ? .easeOut(duration: 0.12) : .easeOut(duration: 0.16),
-                value: readerErrorMessage
-            )
-            .contentShape(Rectangle())
-            .simultaneousGesture(
-                SpatialTapGesture()
-                    .onEnded { value in
-                        handleTap(at: value.location, metrics: metrics)
-                    }
-            )
-            .task {
-                await viewModel.start()
-                keyboardFocused = true
-                #if DEBUG
-                if ProcessInfo.processInfo.arguments.contains("-readerTOC") {
-                    showTOCPage = true
-                }
-                if ProcessInfo.processInfo.arguments.contains("-readerSettings") {
-                    activeSheet = .settings
-                }
-                if ProcessInfo.processInfo.arguments.contains("-autotranslate") {
-                    await viewModel.translateCurrentChapter()
-                    if viewModel.translation != nil {
-                        viewModel.switchMode(.bilingual)
-                    }
-                }
-                if ProcessInfo.processInfo.arguments.contains("-bilingual"),
-                   viewModel.translation != nil {
-                    viewModel.switchMode(.bilingual)
-                }
-                if ProcessInfo.processInfo.arguments.contains("-translationMode"),
-                   viewModel.translation != nil {
-                    viewModel.switchMode(.translation)
-                }
-                if ProcessInfo.processInfo.arguments.contains("-autopage") {
-                    for _ in 0..<30 where pages.isEmpty {
-                        try? await Task.sleep(for: .milliseconds(200))
-                    }
-                    try? await Task.sleep(for: .milliseconds(400))
-                    turnPage(forward: true)
-                }
-                if ProcessInfo.processInfo.arguments.contains("-bridgeDemo") {
-                    for _ in 0..<30 where pages.isEmpty {
-                        try? await Task.sleep(for: .milliseconds(200))
-                    }
-                    try? await Task.sleep(for: .milliseconds(400))
-                    pageIndex = max(0, pages.count - 1)
-                    try? await Task.sleep(for: .milliseconds(300))
-                    advanceToNextChapter()
-                    if ProcessInfo.processInfo.arguments.contains("-bridgeAdvance") {
-                        try? await Task.sleep(for: .seconds(2))
-                        turnPage(forward: true)
-                    }
-                }
-                #endif
-            }
-            .task(id: paginationKey(metrics)) {
-                await paginate(metrics: metrics)
-            }
-            .onChange(of: viewModel.currentChapterIndex) { _, newValue in
-                showEndCard = false
-                activeSheet = nil
-                pendingReadingMode = nil
-                bridge = nil
-                bridgeSuppressedChapter = nil
-                if let pending = pendingBridgeOffsetChapter, pending == newValue {
-                    pendingBridgeOffsetChapter = nil
-                } else {
-                    pendingBridgeOffsetChapter = nil
-                    pageOffset = 0
-                }
-            }
-            .onChange(of: viewModel.readingMode) { _, _ in
-                lastFraction = pageCount > 1 ? Double(pageIndex) / Double(pageCount - 1) : 0
-                bridge = nil
-                pageOffset = 0
-                pendingBridgeOffsetChapter = nil
-            }
-            .onChange(of: viewModel.translation?.createdAt) { _, _ in
-                lastFraction = pageCount > 1 ? Double(pageIndex) / Double(pageCount - 1) : 0
-            }
-            .onAppear {
-                currentPagesPerSpread = metrics.pagesPerSpread
-                readerMetrics = metrics
-            }
-            .onChange(of: proxy.size) { _, _ in
-                readerMetrics = metrics
-            }
-            .onChange(of: metrics.pagesPerSpread) { _, newValue in
-                currentPagesPerSpread = newValue
-            }
-            .onChange(of: pageIndex) { _, _ in
-                if pageIndex < max(0, pages.count - 1) {
-                    bridgeSuppressedChapter = nil
-                }
-                if let metrics = readerMetrics {
-                    maybePreviewBridge(metrics: metrics)
-                }
-            }
-            .onChange(of: pages.count) { _, _ in
-                if let metrics = readerMetrics {
-                    maybePreviewBridge(metrics: metrics)
-                }
-            }
-            .onChange(of: showTOCPage) { _, shown in
-                keyboardFocused = !shown
-            }
-            .onChange(of: activeSheet) { _, sheet in
-                keyboardFocused = sheet == nil
-            }
-            .onChange(of: showEndCard) { _, shown in
-                keyboardFocused = !shown
-            }
-            .modifier(ReaderFailureClaim(failure: $actionFailure))
-            .onDisappear {
-                bridgePrepTask?.cancel()
-                viewModel.cancelPrefetch()
-                if app.translation.activity.isBusy {
-                    app.translation.cancel()
-                }
-            }
+            readerCanvas(proxy: proxy)
         }
         .preferredColorScheme(theme.isDark ? .dark : .light)
         .background(theme.background)
@@ -359,6 +133,244 @@ struct ReaderScreen: View {
         .accessibilityAction(named: "显示或隐藏控制栏") { chromeVisible.toggle() }
     }
 
+    /// Banners, capsule, chrome and sheets. Split from `readerCanvas` so neither
+    /// expression alone exceeds the type-checker's budget.
+    @ViewBuilder
+    private func readerOverlays(metrics: LayoutMetrics) -> some View {
+        if let message = translationErrorMessage {
+            translationErrorBanner(message: message)
+        }
+
+        readerBanners()
+
+        ReaderTranslationCapsule(
+            viewModel: viewModel,
+            operations: chapterBatch,
+            isChromeVisible: chromeVisible,
+            metrics: metrics
+        )
+        .zIndex(5)
+
+        if isPreparingBridge {
+            bridgeLoadingPill(metrics: metrics)
+        }
+
+        chromeOverlay(metrics: metrics)
+            .opacity(chromeVisible ? 1 : 0)
+            .allowsHitTesting(chromeVisible)
+            .animation(.spring(response: 0.34, dampingFraction: 0.92), value: chromeVisible)
+
+        if !chromeVisible, viewModel.chapter != nil {
+            hiddenFooter(metrics: metrics)
+        }
+
+        if showEndCard {
+            endCard(metrics: metrics)
+        }
+
+        if showTOCPage {
+            ReaderTOCDrawer(
+                viewModel: viewModel,
+                onClose: { showTOCPage = false },
+                operations: chapterBatch
+            )
+            .transition(.move(edge: .leading).combined(with: .opacity))
+            .zIndex(30)
+        }
+    }
+
+    /// Split out of `body`: as one inline expression the reader canvas exceeded
+    /// the type-checker's budget.
+    private func readerCanvas(proxy: GeometryProxy) -> some View {
+        let allowsWide = WideLayoutPolicy.allowsWide(
+            horizontal: horizontalSizeClass,
+            vertical: verticalSizeClass
+        )
+        let metrics = LayoutMetrics(
+            size: proxy.size,
+            safeArea: proxy.safeAreaInsets,
+            allowsWide: allowsWide
+        )
+        // Explicit return: bindings above make this a multi-statement body.
+        return ZStack {
+            ReaderPagePaper(theme: theme).ignoresSafeArea()
+
+            if let chapter = viewModel.chapter {
+                readingLayer(chapter: chapter, metrics: metrics)
+                    .opacity(viewModel.isLoading ? 0 : 1)
+                    // opacity(0) still hit-tests: the previous chapter kept
+                    // receiving taps and swipes while the next one loaded.
+                    .allowsHitTesting(!viewModel.isLoading)
+                    .id(viewModel.readingMode)
+                    .transition(.opacity)
+                if let bridge {
+                    bridgeLayer(bridge, metrics: metrics)
+                        .transition(.opacity)
+                        .zIndex(6)
+                }
+                if viewModel.isLoading {
+                    loadingOverlay
+                }
+            } else if viewModel.isLoading {
+                loadingOverlay
+            } else if let error = viewModel.errorMessage {
+                errorOverlay(message: error)
+            } else {
+                loadingOverlay
+            }
+
+            readerOverlays(metrics: metrics)
+
+            // A separate child keeps this already-huge body expression
+            // type-checkable. The reader is a separate presentation, so the
+            // root-level toast host is never visible from in here.
+            ReaderToastLayer()
+                .zIndex(40)
+        }
+        .sheet(item: $glossaryEditorRequest) { request in
+            GlossaryTermEditor(
+                term: request.term,
+                defaultNovelCode: viewModel.novel.code,
+                isNew: request.isNew
+            ) { term in
+                if request.isNew {
+                    app.glossary.add(term)
+                    app.showToast("已加入术语表 · \(term.source)", symbol: "character.book.closed.fill")
+                } else {
+                    app.glossary.update(term)
+                    app.showToast("术语已更新 · \(term.source)", symbol: "character.book.closed.fill")
+                }
+                viewModel.refreshTranslationStaleness()
+            }
+            .environment(app)
+        }
+        .animation(.easeInOut(duration: 0.22), value: showTOCPage)
+        .animation(
+            reduceMotion ? .easeOut(duration: 0.12) : .easeOut(duration: 0.18),
+            value: viewModel.readingMode
+        )
+        .animation(
+            reduceMotion ? .easeOut(duration: 0.12) : .easeOut(duration: 0.16),
+            value: translationErrorMessage
+        )
+        .animation(
+            reduceMotion ? .easeOut(duration: 0.12) : .easeOut(duration: 0.16),
+            value: readerErrorMessage
+        )
+        .contentShape(Rectangle())
+        .simultaneousGesture(
+            SpatialTapGesture()
+                .onEnded { value in
+                    handleTap(at: value.location, metrics: metrics)
+                }
+        )
+        .task {
+            await viewModel.start()
+            keyboardFocused = true
+            #if DEBUG
+            if ProcessInfo.processInfo.arguments.contains("-readerTOC") {
+                showTOCPage = true
+            }
+            if ProcessInfo.processInfo.arguments.contains("-readerSettings") {
+                activeSheet = .settings
+            }
+            if ProcessInfo.processInfo.arguments.contains("-autotranslate") {
+                await viewModel.translateCurrentChapter()
+                if viewModel.translation != nil {
+                    viewModel.switchMode(.bilingual)
+                }
+            }
+            if ProcessInfo.processInfo.arguments.contains("-bilingual"),
+               viewModel.translation != nil {
+                viewModel.switchMode(.bilingual)
+            }
+            if ProcessInfo.processInfo.arguments.contains("-translationMode"),
+               viewModel.translation != nil {
+                viewModel.switchMode(.translation)
+            }
+            if ProcessInfo.processInfo.arguments.contains("-autopage") {
+                for _ in 0..<30 where pages.isEmpty {
+                    try? await Task.sleep(for: .milliseconds(200))
+                }
+                try? await Task.sleep(for: .milliseconds(400))
+                turnPage(forward: true)
+            }
+            if ProcessInfo.processInfo.arguments.contains("-bridgeDemo") {
+                for _ in 0..<30 where pages.isEmpty {
+                    try? await Task.sleep(for: .milliseconds(200))
+                }
+                try? await Task.sleep(for: .milliseconds(400))
+                pageIndex = max(0, pages.count - 1)
+                try? await Task.sleep(for: .milliseconds(300))
+                advanceToNextChapter()
+                if ProcessInfo.processInfo.arguments.contains("-bridgeAdvance") {
+                    try? await Task.sleep(for: .seconds(2))
+                    turnPage(forward: true)
+                }
+            }
+            #endif
+        }
+        .task(id: paginationKey(metrics)) {
+            await paginate(metrics: metrics)
+        }
+        .onChange(of: viewModel.currentChapterIndex) { _, newValue in
+            showEndCard = false
+            activeSheet = nil
+            pendingReadingMode = nil
+            bridge = nil
+            bridgeSuppressedChapter = nil
+            if let pending = pendingBridgeOffsetChapter, pending == newValue {
+                pendingBridgeOffsetChapter = nil
+            } else {
+                pendingBridgeOffsetChapter = nil
+                pageOffset = 0
+            }
+        }
+        .onChange(of: viewModel.readingMode) { _, _ in
+            lastFraction = pageCount > 1 ? Double(pageIndex) / Double(pageCount - 1) : 0
+            bridge = nil
+            pageOffset = 0
+            pendingBridgeOffsetChapter = nil
+        }
+        .onChange(of: viewModel.translation?.createdAt) { _, _ in
+            lastFraction = pageCount > 1 ? Double(pageIndex) / Double(pageCount - 1) : 0
+        }
+        .onAppear {
+            currentPagesPerSpread = metrics.pagesPerSpread
+            readerMetrics = metrics
+        }
+        .onChange(of: proxy.size) { _, _ in
+            readerMetrics = metrics
+        }
+        .onChange(of: metrics.pagesPerSpread) { _, newValue in
+            currentPagesPerSpread = newValue
+        }
+        .onChange(of: pageIndex) { _, _ in
+            if pageIndex < max(0, pages.count - 1) {
+                bridgeSuppressedChapter = nil
+            }
+            if let metrics = readerMetrics {
+                maybePreviewBridge(metrics: metrics)
+            }
+        }
+        .onChange(of: pages.count) { _, _ in
+            if let metrics = readerMetrics {
+                maybePreviewBridge(metrics: metrics)
+            }
+        }
+        .onChange(of: showTOCPage) { _, shown in
+            keyboardFocused = !shown
+        }
+        .onChange(of: activeSheet) { _, sheet in
+            keyboardFocused = sheet == nil
+        }
+        .onChange(of: showEndCard) { _, shown in
+            keyboardFocused = !shown
+        }
+        .modifier(ReaderFailureClaim(failure: $actionFailure))
+        .onDisappear { handleDisappear() }
+    }
+
     // MARK: Reading area
 
     @ViewBuilder
@@ -379,7 +391,7 @@ struct ReaderScreen: View {
                     lastFraction = count > 1 ? Double(index) / Double(count - 1) : 0
                     viewModel.updateCurrentPage(index, count: count)
                 },
-                onRequestTranslation: { translateOrRetranslate() },
+                onRequestTranslation: { viewModel.requestTranslation() },
                 allowsTermSelection: canSelectTerm,
                 termMenuTitle: { termMenuTitle(for: $0) },
                 onTermSelection: handleTermSelection
@@ -475,6 +487,25 @@ struct ReaderScreen: View {
     }
 
     // MARK: Chrome
+
+    @ViewBuilder
+    private func readerBanners() -> some View {
+        if let message = readerErrorMessage {
+            readerErrorBanner(message: message)
+        }
+        if let failure = actionFailure {
+            actionFailureBanner(failure)
+        }
+    }
+
+    /// Extracted so the reader body stays within the type-checker's budget.
+    private func handleDisappear() {
+        bridgePrepTask?.cancel()
+        viewModel.cancelPrefetch()
+        if app.translation.activity.isBusy {
+            app.translation.cancel()
+        }
+    }
 
     private func chromeOverlay(metrics: LayoutMetrics) -> some View {
         VStack(spacing: 0) {
@@ -596,16 +627,9 @@ struct ReaderScreen: View {
 
     private func readingModeBar(metrics: LayoutMetrics) -> some View {
         let compact = metrics.size.width < 400
-        let showNextChapterButton = viewModel.showsPrefetchButton
-            && viewModel.hasNextChapter
-            && !viewModel.nextChapterHasTranslation
         return HStack(spacing: 8) {
             readingModeSwitch(compact: compact)
             Spacer(minLength: 4)
-            if showNextChapterButton {
-                nextChapterTranslateButton(compact: compact)
-            }
-            translateButton(compact: compact)
         }
         .frame(maxWidth: metrics.pagesPerSpread == 2 ? metrics.spreadWidth : .infinity)
         .frame(maxWidth: .infinity)
@@ -642,81 +666,6 @@ struct ReaderScreen: View {
         .background(Capsule().fill(chromeButtonBackground))
         .overlay(Capsule().stroke(theme.secondaryText.opacity(0.12), lineWidth: 0.55))
         .animation(.easeInOut(duration: 0.16), value: pendingReadingMode ?? viewModel.readingMode)
-    }
-
-    /// Lets readers who disabled automatic prefetch still pull the next
-    /// chapter's translation ahead of time, on demand.
-    private func nextChapterTranslateButton(compact: Bool) -> some View {
-        let prefetching = viewModel.prefetchTarget != nil
-        return Button {
-            viewModel.prefetchNextChapter(manual: true)
-        } label: {
-            HStack(spacing: 4) {
-                if prefetching {
-                    ProgressView()
-                        .controlSize(.mini)
-                        .tint(theme.secondaryText)
-                } else {
-                    Image(systemName: "text.append")
-                        .font(.system(size: 11, weight: .semibold))
-                }
-                Text(prefetching ? "预译中" : (compact ? "下一话" : "翻译下一话"))
-                    .lineLimit(1)
-            }
-            .font(.system(size: compact ? 10.5 : 11, weight: .semibold))
-            .foregroundStyle(theme.secondaryText)
-            .padding(.horizontal, compact ? 7 : 9)
-            .frame(height: 36)
-            .background(Capsule().fill(chromeButtonBackground))
-            .overlay(Capsule().stroke(theme.secondaryText.opacity(0.12), lineWidth: 0.55))
-            .contentShape(Capsule())
-        }
-        .buttonStyle(PressableStyle(scale: 0.96))
-        .disabled(prefetching)
-        .help("提前翻译下一话")
-        .accessibilityLabel("翻译下一话")
-    }
-
-    private func translateButton(compact: Bool) -> some View {
-        // A speculative prefetch must never disable the explicit action: the
-        // action handler already yields to the user by cancelling it.
-        let busy = app.translation.activity.isBusy && !app.translation.isBusyWithPrefetch
-        let title = translationButtonTitle(compact: compact)
-        return Button {
-            translateOrRetranslate()
-        } label: {
-            HStack(spacing: 4) {
-                if busy {
-                    ProgressView()
-                        .controlSize(.mini)
-                        .tint(theme.accent)
-                } else {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 11, weight: .semibold))
-                }
-                Text(title)
-                    .lineLimit(1)
-            }
-            .font(.system(size: compact ? 10.5 : 11, weight: .semibold))
-            .foregroundStyle(theme.accent)
-            .padding(.horizontal, compact ? 7 : 9)
-            .frame(height: 36)
-            .background(Capsule().fill(chromeButtonBackground))
-            .overlay(Capsule().stroke(theme.accent.opacity(0.18), lineWidth: 0.55))
-            .contentShape(Capsule())
-        }
-        .buttonStyle(PressableStyle(scale: 0.96))
-        .disabled(busy)
-        .help(title)
-        .contextMenu {
-            if viewModel.translation != nil, !busy {
-                Button("删除本章译文", role: .destructive) {
-                    viewModel.deleteTranslation()
-                }
-            }
-        }
-        .accessibilityLabel(title)
-        .accessibilityHint("使用本机模型生成或刷新本章译文")
     }
 
     private func translationButtonTitle(compact: Bool) -> String {
@@ -763,25 +712,6 @@ struct ReaderScreen: View {
                 viewModel.switchMode(mode)
             }
             pendingReadingMode = nil
-        }
-    }
-
-    private func translateOrRetranslate() {
-        if app.translation.activity.isBusy {
-            guard app.translation.isBusyWithPrefetch else { return }
-            viewModel.cancelPrefetch()
-        }
-        guard app.modelStore.isInstalled else {
-            app.showToast("请先在设置中安装翻译模型", symbol: "cpu")
-            return
-        }
-        let hadTranslation = viewModel.translation != nil
-        Task {
-            await viewModel.translateCurrentChapter()
-            guard viewModel.translation != nil else { return }
-            if !hadTranslation, viewModel.readingMode == .original {
-                viewModel.switchMode(.translation)
-            }
         }
     }
 
@@ -957,46 +887,6 @@ struct ReaderScreen: View {
             .buttonStyle(PrimaryButtonStyle())
         }
         .padding(28)
-    }
-
-    private func translationProgressPill(metrics: LayoutMetrics) -> some View {
-        VStack {
-            Spacer()
-            HStack(spacing: 9) {
-                ProgressView()
-                    .controlSize(.mini)
-                    .tint(theme.accent)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(app.translation.isBusyWithPrefetch
-                         ? "预译下一话 · \(app.translation.activity.label)"
-                         : app.translation.activity.label)
-                        .font(.system(size: 11, weight: .semibold))
-                    if !app.translation.progressText.isEmpty {
-                        Text(app.translation.progressText)
-                            .font(.system(size: 11, design: .rounded))
-                            .foregroundStyle(theme.secondaryText)
-                    }
-                }
-                Button("取消") {
-                    if app.translation.isBusyWithPrefetch {
-                        viewModel.cancelPrefetch()
-                    } else {
-                        app.translation.cancel()
-                    }
-                }
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(theme.accent)
-                .buttonStyle(.plain)
-            }
-            .foregroundStyle(theme.text)
-            .padding(.horizontal, 13)
-            .padding(.vertical, 8)
-            .background(.regularMaterial, in: Capsule())
-            .overlay(Capsule().stroke(theme.secondaryText.opacity(0.18), lineWidth: 0.6))
-            .padding(.bottom, max(112, metrics.safeArea.bottom + 102))
-        }
-        .transition(.opacity)
-        .animation(.easeInOut(duration: 0.2), value: app.translation.activity.isBusy)
     }
 
     private func bridgeLoadingPill(metrics: LayoutMetrics) -> some View {
@@ -2503,3 +2393,224 @@ private struct ReaderKeyboardShortcuts: ViewModifier {
         return .handled
     }
 }
+
+// MARK: - Translation capsule
+
+/// Bottom-right capsule that carries every translate action and all translation
+/// progress. Idle it is two buttons; while a run is active it becomes one
+/// progress readout, so the page never grows a second floating element.
+struct ReaderTranslationCapsule: View {
+    let viewModel: ReaderViewModel
+    let operations: BatchLibraryOperations
+    let isChromeVisible: Bool
+    let metrics: LayoutMetrics
+
+    @Environment(AppEnvironment.self) private var app
+    @AppStorage("reader.theme") private var themeRaw = ReaderTheme.washi.rawValue
+
+    private var theme: ReaderTheme { ReaderTheme(rawValue: themeRaw) ?? .washi }
+
+    var body: some View {
+        VStack {
+            Spacer()
+            HStack {
+                Spacer(minLength: 0)
+                content
+                    .padding(.trailing, max(14, metrics.chromeTrailing))
+            }
+        }
+        .padding(.bottom, max(118, metrics.safeArea.bottom + 104))
+        .transition(.opacity)
+        .animation(.easeInOut(duration: 0.18), value: operations.isRunning)
+        .animation(.easeInOut(duration: 0.18), value: app.translation.activity)
+        .onChange(of: operations.finishedRuns) { _, _ in
+            // A range run may have produced this chapter's translation.
+            Task { await viewModel.reloadCurrentTranslation() }
+        }
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        if operations.isRunning {
+            batchCapsule
+        } else if app.translation.activity.isBusy {
+            chapterCapsule
+        } else if operations.notice != nil {
+            noticeCapsule
+        } else if isChromeVisible {
+            idleCapsule(compact: metrics.size.width < 480)
+        }
+    }
+
+    private var noticeCapsule: some View {
+        HStack(spacing: 9) {
+            if let notice = operations.notice {
+                Image(systemName: notice.symbol)
+                    .foregroundStyle(notice.isWarning ? theme.accent : theme.secondaryText)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(notice.title)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(theme.text)
+                        .lineLimit(1)
+                    Text(notice.detail)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(theme.secondaryText)
+                        .lineLimit(2)
+                }
+            }
+            Button("关闭") { operations.dismissNotice() }
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(theme.accent)
+                .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 13)
+        .padding(.vertical, 8)
+        .frame(maxWidth: 280, alignment: .leading)
+        .background(.regularMaterial, in: Capsule())
+        .overlay(Capsule().stroke(theme.secondaryText.opacity(0.18), lineWidth: 0.6))
+    }
+
+    private func idleCapsule(compact: Bool) -> some View {
+        let showsNext = viewModel.showsPrefetchButton
+            && viewModel.hasNextChapter
+            && !viewModel.nextChapterHasTranslation
+        return HStack(spacing: 0) {
+            Button {
+                viewModel.requestTranslation()
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 11, weight: .semibold))
+                    Text(title(compact: compact))
+                        .lineLimit(1)
+                }
+                .font(.system(size: compact ? 10.5 : 11, weight: .semibold))
+                .foregroundStyle(theme.accent)
+                .padding(.horizontal, 12)
+                .frame(height: 36)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(PressableStyle(scale: 0.96))
+            .help(title(compact: false))
+
+            if showsNext {
+                Rectangle()
+                    .fill(theme.secondaryText.opacity(0.18))
+                    .frame(width: 0.6, height: 18)
+                Button {
+                    viewModel.prefetchNextChapter(manual: true)
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "text.append")
+                            .font(.system(size: 11, weight: .semibold))
+                        Text(compact ? "下一话" : "翻译下一话")
+                            .lineLimit(1)
+                    }
+                    .font(.system(size: compact ? 10.5 : 11, weight: .semibold))
+                    .foregroundStyle(theme.secondaryText)
+                    .padding(.horizontal, 12)
+                    .frame(height: 36)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(PressableStyle(scale: 0.96))
+                .help("提前翻译下一话")
+                .accessibilityLabel("翻译下一话")
+            }
+        }
+        .background(.regularMaterial, in: Capsule())
+        .overlay(Capsule().stroke(theme.secondaryText.opacity(0.18), lineWidth: 0.6))
+    }
+
+    private func title(compact: Bool) -> String {
+        if app.translation.activity.isBusy, !app.translation.isBusyWithPrefetch {
+            return "翻译中…"
+        }
+        if viewModel.translation == nil { return compact ? "翻译" : "翻译本章" }
+        if viewModel.translationIsStale {
+            return compact ? "更新后重译" : "更新术语后重译"
+        }
+        return compact ? "重译" : "重新翻译本章"
+    }
+
+    /// One chapter, or the speculative prefetch of the next one.
+    private var chapterCapsule: some View {
+        let prefetching = app.translation.isBusyWithPrefetch
+        let index = prefetching
+            ? (viewModel.nextChapterIndex ?? viewModel.currentChapterIndex)
+            : viewModel.currentChapterIndex
+        let total = max(1, viewModel.toc.count)
+        return HStack(spacing: 9) {
+            ProgressView(value: min(max(app.translation.progress, 0), 1))
+                .progressViewStyle(.circular)
+                .controlSize(.mini)
+                .tint(theme.accent)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(prefetching
+                     ? "预译第 \(index) / \(total) 话"
+                     : "正在翻译第 \(index) / \(total) 话")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(theme.text)
+                    .lineLimit(1)
+                if !app.translation.progressText.isEmpty {
+                    Text(app.translation.progressText)
+                        .font(.system(size: 10.5, design: .rounded))
+                        .foregroundStyle(theme.secondaryText)
+                        .lineLimit(1)
+                }
+            }
+            Button("取消") {
+                if prefetching {
+                    viewModel.cancelPrefetch()
+                } else {
+                    app.translation.cancel()
+                }
+            }
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(theme.accent)
+            .buttonStyle(.plain)
+            .accessibilityLabel("取消翻译")
+        }
+        .padding(.horizontal, 13)
+        .padding(.vertical, 8)
+        .frame(maxWidth: 260, alignment: .leading)
+        .background(.regularMaterial, in: Capsule())
+        .overlay(Capsule().stroke(theme.secondaryText.opacity(0.18), lineWidth: 0.6))
+    }
+
+    /// Several chapters at once, started from the TOC drawer's selection.
+    private var batchCapsule: some View {
+        let caching = operations.kind == .caching
+        let done = operations.completedStepsCount
+        let total = operations.expectedStepsCount
+        let remaining = max(0, total - done)
+        let chapter = operations.currentChapterIndex
+        return HStack(spacing: 9) {
+            ProgressView(value: min(max(operations.progress, 0), 1))
+                .progressViewStyle(.circular)
+                .controlSize(.mini)
+                .tint(theme.accent)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("\(caching ? "缓存" : "翻译")第 \(chapter ?? 0) 话 · \(done) / \(total)")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(theme.text)
+                    .lineLimit(1)
+                Text("已完成 \(done) 话 · 还剩 \(remaining) 话")
+                    .font(.system(size: 10.5, design: .rounded))
+                    .foregroundStyle(theme.secondaryText)
+                    .lineLimit(1)
+            }
+            Button("取消") { operations.cancel() }
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(theme.accent)
+                .buttonStyle(.plain)
+                .disabled(operations.isCancelling)
+                .accessibilityLabel("取消所选章节的任务")
+        }
+        .padding(.horizontal, 13)
+        .padding(.vertical, 8)
+        .frame(maxWidth: 260, alignment: .leading)
+        .background(.regularMaterial, in: Capsule())
+        .overlay(Capsule().stroke(theme.secondaryText.opacity(0.18), lineWidth: 0.6))
+    }
+}
+

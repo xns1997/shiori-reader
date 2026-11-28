@@ -126,6 +126,12 @@ final class ReaderViewModel {
         currentTOC?.group
     }
 
+    var nextChapterIndex: Int? {
+        guard let position = toc.firstIndex(where: { $0.index == currentChapterIndex }),
+              position + 1 < toc.count else { return nil }
+        return toc[position + 1].index
+    }
+
     var hasNextChapter: Bool {
         guard let position = toc.firstIndex(where: { $0.index == currentChapterIndex }) else { return false }
         return position + 1 < toc.count
@@ -508,6 +514,29 @@ final class ReaderViewModel {
         ) != nil
     }
 
+    /// Explicit user request to translate (or retranslate) the open chapter.
+    /// Moved here so the floating capsule can trigger it without the reader body
+    /// carrying the whole flow.
+    func requestTranslation() {
+        if app.translation.activity.isBusy {
+            guard app.translation.isBusyWithPrefetch else { return }
+            cancelPrefetch()
+        }
+        guard app.modelStore.isInstalled else {
+            app.showToast("请先在设置中安装翻译模型", symbol: "cpu")
+            return
+        }
+        let hadTranslation = translation != nil
+        Task { [weak self] in
+            guard let self else { return }
+            await self.translateCurrentChapter()
+            guard self.translation != nil else { return }
+            if !hadTranslation, self.readingMode == .original {
+                self.switchMode(.translation)
+            }
+        }
+    }
+
     func deleteTranslation() {
         guard translation != nil else { return }
         Task {
@@ -537,6 +566,14 @@ final class ReaderViewModel {
             sourceText: chapter.plainText,
             glossary: app.glossary.glossaryMap(for: novel.code)
         )
+    }
+
+    /// Re-reads the current chapter's cached translation. Used when a range run
+    /// started from the TOC drawer may have produced it while the reader is open.
+    func reloadCurrentTranslation() async {
+        guard let chapter else { return }
+        await loadCachedTranslation(for: chapter)
+        await refreshNextChapterTranslationState()
     }
 
     private func loadCachedTranslation(for chapter: Chapter) async {
