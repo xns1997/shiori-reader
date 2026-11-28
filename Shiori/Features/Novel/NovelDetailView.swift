@@ -56,6 +56,18 @@ struct NovelDetailView: View {
     }
 
     var body: some View {
+        ScrollViewReader { proxy in
+            pageContent
+                .onChange(of: isSelectingChapters) { _, selecting in
+                    // Entering selection should land on the chapter the reader is
+                    // actually on, not the top of a 900-chapter list.
+                    guard selecting else { return }
+                    revealReadingProgress(proxy)
+                }
+        }
+    }
+
+    private var pageContent: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 30) {
                 if let detail {
@@ -188,7 +200,7 @@ struct NovelDetailView: View {
                 cachedIndexes = Set(await app.chapterCache.cachedIndexes(code: currentNovel.code))
             }
         }
-        .confirmationDialog("缓存全本？", isPresented: $showDownloadConfirmation, titleVisibility: .visible) {
+        .alert("缓存全本？", isPresented: $showDownloadConfirmation) {
             Button("开始缓存") {
                 if let detail { startDownload(detail: detail) }
             }
@@ -732,19 +744,10 @@ struct NovelDetailView: View {
                     .foregroundStyle(Palette.inkTertiary)
                     .padding(.vertical, 12)
             } else {
-                let expandedCount = groups
-                    .filter { expandedGroups.contains($0.title) }
-                    .reduce(0) { $0 + $1.chapters.count }
-                if detail.toc.count > 14, expandedCount > 8 {
-                    ScrollView {
-                        tocRows(groups)
-                    }
-                    .frame(maxHeight: 760)
-                    .scrollIndicators(.visible)
-                    .background(Palette.paper)
-                } else {
-                    tocRows(groups)
-                }
+                // Rendered inline in the page's own scroll view. A nested vertical
+                // ScrollView (the old `maxHeight: 760` one) made the chapter list
+                // impossible to scroll, especially while selecting.
+                tocRows(groups)
             }
         }
     }
@@ -943,6 +946,23 @@ struct NovelDetailView: View {
             .padding(.trailing, 14)
         }
         .padding(.leading, 8)
+        .id(chapter.index)
+    }
+
+    /// Scrolls the page to the chapter the reader is on (expanding its group first,
+    /// because a collapsed group has no row to scroll to).
+    private func revealReadingProgress(_ proxy: ScrollViewProxy) {
+        guard let detail else { return }
+        let target = currentChapterIndex
+        // Ungrouped chapters live in the implicit "正文" group.
+        let group = detail.chapter(at: target)?.group ?? "正文"
+        expandedGroups.insert(group)
+        // Give the (lazily built) row a frame to exist before scrolling to it.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+            withAnimation(.easeInOut(duration: 0.25)) {
+                proxy.scrollTo(target, anchor: .center)
+            }
+        }
     }
 
     private var isTOCSearching: Bool {
