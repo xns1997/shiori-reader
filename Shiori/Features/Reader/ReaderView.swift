@@ -2582,7 +2582,8 @@ struct ReaderTranslationCapsule: View {
         let caching = operations.kind == .caching
         let done = operations.completedStepsCount
         let total = operations.expectedStepsCount
-        let remaining = max(0, total - done)
+        let position = max(1, operations.currentStepIndex)
+        let remaining = max(0, total - position)
         let chapter = operations.currentChapterIndex
         return HStack(spacing: 9) {
             ProgressView(value: min(max(operations.progress, 0), 1))
@@ -2590,7 +2591,7 @@ struct ReaderTranslationCapsule: View {
                 .controlSize(.mini)
                 .tint(theme.accent)
             VStack(alignment: .leading, spacing: 1) {
-                Text("\(caching ? "缓存" : "翻译")第 \(chapter ?? 0) 话 · \(done) / \(total)")
+                Text("\(caching ? "缓存" : "翻译")第 \(chapter ?? 0) 话 · \(position) / \(total)")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(theme.text)
                     .lineLimit(1)

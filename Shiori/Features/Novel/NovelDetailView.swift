@@ -192,7 +192,7 @@ struct NovelDetailView: View {
                 }
         )
         #endif
-        .overlay(alignment: .bottom) { translationOverlay }
+        .overlay(alignment: .bottom) { bottomOverlay }
         .onChange(of: bookOps.finishedRuns) { _, _ in
             chapterSelection.clear()
             Task { await refreshTitleTranslations() }
@@ -729,10 +729,6 @@ struct NovelDetailView: View {
                 }
             }
 
-            if isSelectingChapters {
-                chapterSelectionBar(detail)
-            }
-
             if detail.toc.count > 10 {
                 PaperSearchField(text: $tocQuery, prompt: "搜索章节")
             }
@@ -842,7 +838,7 @@ struct NovelDetailView: View {
                 } label: {
                     Label("缓存所选", systemImage: "arrow.down.to.line")
                 }
-                .buttonStyle(SecondaryButtonStyle())
+                .buttonStyle(SelectionActionStyle())
                 .disabled(chapterSelection.isEmpty || bookOps.isRunning)
 
                 Button {
@@ -850,14 +846,18 @@ struct NovelDetailView: View {
                 } label: {
                     Label("翻译所选", systemImage: "character.bubble")
                 }
-                .buttonStyle(PrimaryButtonStyle())
+                .buttonStyle(SelectionActionStyle(isPrimary: true))
                 .disabled(chapterSelection.isEmpty || bookOps.isRunning)
             }
         }
         .padding(10)
         .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(Palette.paperDeep.opacity(0.5))
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(.regularMaterial)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .stroke(Palette.line.opacity(0.6), lineWidth: 0.6)
+                )
         )
     }
 
@@ -1093,7 +1093,20 @@ struct NovelDetailView: View {
     }
 
     @ViewBuilder
-    private var translationOverlay: some View {
+    private var bottomOverlay: some View {
+        VStack(spacing: 8) {
+            if isSelectingChapters, !bookOps.isRunning, bookOps.notice == nil, let detail {
+                chapterSelectionBar(detail)
+            }
+            operationCard
+        }
+        .frame(maxWidth: 620)
+        .padding(.horizontal, 20)
+        .padding(.bottom, 14)
+    }
+
+    @ViewBuilder
+    private var operationCard: some View {
         if bookOps.isRunning || bookOps.notice != nil {
             VStack(spacing: 8) {
                 if bookOps.isRunning {
@@ -1154,8 +1167,6 @@ struct NovelDetailView: View {
                             .stroke(Palette.line.opacity(0.6), lineWidth: 0.6)
                     )
             )
-            .padding(.horizontal, 16)
-            .padding(.bottom, 16)
             .transition(.opacity.combined(with: .offset(y: 8)))
         }
     }

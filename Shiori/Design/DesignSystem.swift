@@ -401,6 +401,36 @@ private struct PrimaryButtonStyleBody: View {
     }
 }
 
+/// Compact action button for the chapter-selection bars. The standard primary /
+/// secondary styles are built for sheets and overflow the TOC drawer's footer.
+struct SelectionActionStyle: ButtonStyle {
+    var isPrimary = false
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 11.5, weight: .semibold))
+            .lineLimit(1)
+            .foregroundStyle(isPrimary ? Palette.paper : Palette.ink)
+            .padding(.horizontal, 12)
+            .frame(height: 32)
+            .background {
+                if isPrimary {
+                    Capsule(style: .continuous)
+                        .fill(Palette.vermilion.opacity(configuration.isPressed ? 0.85 : 1))
+                } else {
+                    Capsule(style: .continuous)
+                        .fill(Palette.paper.opacity(configuration.isPressed ? 0.95 : 0.8))
+                }
+            }
+            .overlay(
+                Capsule(style: .continuous)
+                    .stroke(Palette.line.opacity(isPrimary ? 0 : 0.6), lineWidth: 0.6)
+            )
+            .opacity(isEnabled ? 1 : 0.5)
+    }
+}
+
 /// Compact capsule used by the range helpers ("后 10", "全部", "清除") in chapter
 /// selection bars.
 struct SelectionChipStyle: ButtonStyle {

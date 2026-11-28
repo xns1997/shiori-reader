@@ -74,6 +74,8 @@ final class BatchLibraryOperations {
     /// Chapter currently being processed by a chapter-selection run, for the
     /// reader capsule's "which chapter" line.
     private(set) var currentChapterIndex: Int?
+    /// 1-based position of the chapter being processed inside this run.
+    private(set) var currentStepIndex = 0
     /// Completed and expected step counts, for a compact "3 / 20 话" readout.
     var completedStepsCount: Int { completedSteps }
     var expectedStepsCount: Int { max(1, expectedSteps) }
@@ -577,8 +579,11 @@ final class BatchLibraryOperations {
                 break
             }
             headline = "缓存《\(book.novel.title)》"
-            detail = "第 \(offset + 1) / \(chapters.count) 话 · 已缓存 \(cached) 话"
+            // The real chapter number first: the capsule shows the same index, and
+            // mixing it with a 1-based selection position read as a contradiction.
+            detail = "第 \(chapter.index) 话 · \(offset + 1) / \(chapters.count) · 已缓存 \(cached) 话"
             currentChapterIndex = chapter.index
+            currentStepIndex = offset + 1
             if await app.chapterCache.has(code: book.novel.code, index: chapter.index) {
                 cached += 1
                 consecutiveFailures = 0
@@ -682,8 +687,9 @@ final class BatchLibraryOperations {
                 break
             }
             headline = "翻译《\(book.novel.title)》"
-            detail = "第 \(offset + 1) / \(chapters.count) 话 · 已翻译 \(translated) 话"
+            detail = "第 \(reference.index) 话 · \(offset + 1) / \(chapters.count) · 已翻译 \(translated) 话"
             currentChapterIndex = reference.index
+            currentStepIndex = offset + 1
             do {
                 if await app.translationStore.has(
                     code: book.novel.code,
@@ -842,6 +848,7 @@ final class BatchLibraryOperations {
         completedSteps = 0
         expectedSteps = 1
         currentChapterIndex = nil
+        currentStepIndex = 0
         notice = nil
     }
 

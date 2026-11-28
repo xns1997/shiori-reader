@@ -252,7 +252,7 @@ struct ReaderTOCDrawer: View {
                     } label: {
                         Label("缓存所选", systemImage: "arrow.down.to.line")
                     }
-                    .buttonStyle(SecondaryButtonStyle())
+                    .buttonStyle(SelectionActionStyle())
                     .disabled(selection.isEmpty || operations.isRunning)
 
                     Button {
@@ -260,13 +260,15 @@ struct ReaderTOCDrawer: View {
                     } label: {
                         Label("翻译所选", systemImage: "character.bubble")
                     }
-                    .buttonStyle(PrimaryButtonStyle())
+                    .buttonStyle(SelectionActionStyle(isPrimary: true))
                     .disabled(selection.isEmpty || operations.isRunning)
+
+                    Spacer(minLength: 0)
                 }
             }
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 10)
+        .padding(.vertical, 9)
         .background(Palette.paper)
     }
 
