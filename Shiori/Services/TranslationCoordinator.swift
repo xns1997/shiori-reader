@@ -45,6 +45,27 @@ final class TranslationCoordinator {
     private(set) var translationPage = 0
     private(set) var translationPageCount = 0
     private(set) var activityIsPrefetch = false
+    /// One-line phase readout for progress surfaces: the page being translated
+    /// with how many are left, or the glossary stage. Nil when there is nothing
+    /// useful to say (idle, finished, failed).
+    var phaseDetail: String? {
+        switch activity {
+        case .readingForTerms, .resolvingTerms, .extractingTerms:
+            return "正在构建术语表"
+        case .translating:
+            guard translationPageCount > 0 else { return nil }
+            let page = max(1, translationPage)
+            let remaining = max(0, translationPageCount - translationPage)
+            return "第 \(page) / \(translationPageCount) 页 · 还剩 \(remaining) 页"
+        case .preparingModel:
+            return "准备本地模型"
+        case .translatingTitle:
+            return "翻译标题"
+        default:
+            return nil
+        }
+    }
+
     /// True when the most recent failure came from speculative background work
     /// (a prefetch or a title), so the reader does not raise a red banner for it.
     private(set) var lastFailureWasBackground = false

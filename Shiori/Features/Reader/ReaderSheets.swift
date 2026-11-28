@@ -191,6 +191,14 @@ struct ReaderTOCDrawer: View {
                                 .foregroundStyle(Palette.inkTertiary)
                                 .lineLimit(1)
                         }
+                        // Page progress and the glossary phase live on the shared
+                        // coordinator, so the drawer can report them too.
+                        if let phase = app.translation.phaseDetail {
+                            Text(phase)
+                                .font(.system(size: 10.5, design: .rounded))
+                                .foregroundStyle(Palette.inkTertiary)
+                                .lineLimit(1)
+                        }
                     }
                     Spacer(minLength: 6)
                     Button("取消") { operations.cancel() }

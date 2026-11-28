@@ -2421,6 +2421,9 @@ struct ReaderTranslationCapsule: View {
             HStack {
                 Spacer(minLength: 0)
                 content
+                    .opacity(hidesForTOC ? 0 : 1)
+                    .allowsHitTesting(!hidesForTOC)
+                    .accessibilityHidden(hidesForTOC)
                     .padding(.trailing, max(14, metrics.chromeTrailing))
             }
         }
@@ -2439,13 +2442,18 @@ struct ReaderTranslationCapsule: View {
         }
     }
 
+    /// The drawer footer already reports range progress and results, so the
+    /// capsule stays out of the way while it is open. It is hidden rather than
+    /// removed: swapping the whole capsule for `EmptyView()` left SwiftUI with a
+    /// new identity, and after dismissing the drawer the pill did not always
+    /// come back.
+    private var hidesForTOC: Bool {
+        isTOCVisible && (operations.isRunning || operations.notice != nil)
+    }
+
     @ViewBuilder
     private var content: some View {
-        // The drawer footer already reports range progress and results; showing
-        // both at once was duplicate state.
-        if isTOCVisible, operations.isRunning || operations.notice != nil {
-            EmptyView()
-        } else if operations.isRunning {
+        if operations.isRunning {
             batchCapsule
         } else if app.translation.activity.isBusy {
             chapterCapsule
@@ -2591,25 +2599,11 @@ struct ReaderTranslationCapsule: View {
         .overlay(Capsule().stroke(theme.secondaryText.opacity(0.18), lineWidth: 0.6))
     }
 
-    /// Second line for a single-chapter run: the page being translated, or the
-    /// glossary phase when the pipeline is still preparing terms.
+    /// Second line for a single-chapter run: the page being translated (with how
+    /// many remain), or the glossary phase while terms are being prepared.
     private var chapterActivityDetail: String? {
-        switch app.translation.activity {
-        case .readingForTerms, .resolvingTerms, .extractingTerms:
-            return "正在构建术语表"
-        case .translating:
-            let total = app.translation.translationPageCount
-            guard total > 0 else {
-                return app.translation.progressText.isEmpty ? nil : app.translation.progressText
-            }
-            return "第 \(max(1, app.translation.translationPage)) / \(total) 页"
-        case .preparingModel:
-            return "准备本地模型"
-        case .translatingTitle:
-            return "翻译标题"
-        default:
-            return app.translation.progressText.isEmpty ? nil : app.translation.progressText
-        }
+        if let detail = app.translation.phaseDetail { return detail }
+        return app.translation.progressText.isEmpty ? nil : app.translation.progressText
     }
 
     /// Several chapters at once, started from the TOC drawer's selection.
@@ -2631,7 +2625,7 @@ struct ReaderTranslationCapsule: View {
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(theme.text)
                     .lineLimit(1)
-                Text("已完成 \(done) 话 · 还剩 \(remaining) 话")
+                Text(app.translation.phaseDetail ?? "已完成 \(done) 话 · 还剩 \(remaining) 话")
                     .font(.system(size: 10.5, design: .rounded))
                     .foregroundStyle(theme.secondaryText)
                     .lineLimit(1)
