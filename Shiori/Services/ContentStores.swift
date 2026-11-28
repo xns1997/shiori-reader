@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 struct TranslationCacheEntry: Identifiable, Sendable {
     let index: Int
@@ -352,6 +353,16 @@ actor ChapterCache {
     }
 }
 
+/// A chapter whose translation was started but never finished. Written before the
+/// model runs and removed when the run ends, so an entry that survives a restart
+/// means the app was killed mid-translation.
+struct PendingTranslation: Codable, Hashable, Sendable {
+    let code: String
+    let index: Int
+    let language: String
+    let startedAt: Date
+}
+
 actor TranslationStore {
     private let root: URL
     private let fileManager = FileManager.default
@@ -371,6 +382,75 @@ actor TranslationStore {
         let message = error.localizedDescription
         Task { @MainActor in
             AppErrorReporter.shared.report(title: context, message: message)
+        }
+    }
+
+    // MARK: - Interrupted runs
+
+    private var pendingURL: URL {
+        root.appendingPathComponent("_pending.json")
+    }
+
+    private static let journalLog = Logger(subsystem: "app.shiori.narou", category: "journal")
+
+    /// Starts (or restarts) the journal entry for one chapter.
+    func beginTranslation(code: String, index: Int, language: TranslationLanguage) {
+        var items = loadPending()
+        items.removeAll { $0.code == code && $0.index == index && $0.language == language.code }
+        items.append(PendingTranslation(
+            code: code,
+            index: index,
+            language: language.code,
+            startedAt: Date()
+        ))
+        savePending(items)
+    }
+
+    /// Removes the entry once the run ended for a reason the user knows about
+    /// (success, failure, cancel). Only process death leaves it behind.
+    func finishTranslation(code: String, index: Int, language: TranslationLanguage) {
+        var items = loadPending()
+        let before = items.count
+        items.removeAll { $0.code == code && $0.index == index && $0.language == language.code }
+        guard items.count != before else { return }
+        savePending(items)
+    }
+
+    /// Entries whose translation file still does not exist: interrupted runs that
+    /// need translating again from the start.
+    func interruptedTranslations() -> [PendingTranslation] {
+        loadPending().filter { item in
+            guard let language = TranslationLanguage(rawValue: item.language) else { return true }
+            return !has(code: item.code, index: item.index, language: language)
+        }
+    }
+
+    func clearInterrupted(code: String) {
+        let items = loadPending()
+        let filtered = items.filter { $0.code != code }
+        guard filtered.count != items.count else { return }
+        savePending(filtered)
+    }
+
+    private func loadPending() -> [PendingTranslation] {
+        do {
+            return try JSONFile.loadChecked([PendingTranslation].self, from: pendingURL) ?? []
+        } catch {
+            JSONFile.quarantine(pendingURL)
+            return []
+        }
+    }
+
+    private func savePending(_ items: [PendingTranslation]) {
+        do {
+            if items.isEmpty {
+                try? fileManager.removeItem(at: pendingURL)
+            } else {
+                try JSONFile.save(items, to: pendingURL)
+            }
+        } catch {
+            Self.journalLog.error("journal write failed: \(error.localizedDescription, privacy: .public)")
+            Self.report(error, context: "翻译中断记录写入失败")
         }
     }
 

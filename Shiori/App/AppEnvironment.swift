@@ -45,7 +45,7 @@ final class AppEnvironment {
         self.bookTranslationSettings = BookTranslationSettings()
         let models = ModelStore()
         self.modelStore = models
-        self.translation = TranslationCoordinator(modelStore: models)
+        self.translation = TranslationCoordinator(modelStore: models, translationStore: translations)
         self.searchHistory = SearchHistoryStore()
         self.icons = AppIconController()
 

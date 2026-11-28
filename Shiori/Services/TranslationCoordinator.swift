@@ -94,8 +94,11 @@ final class TranslationCoordinator {
         }
     }
 
-    init(modelStore: ModelStore) {
+    private let translationStore: TranslationStore?
+
+    init(modelStore: ModelStore, translationStore: TranslationStore? = nil) {
         self.modelStore = modelStore
+        self.translationStore = translationStore
     }
 
     var isModelLoaded: Bool {
@@ -392,6 +395,24 @@ final class TranslationCoordinator {
         guard !agentRunInProgress else { throw TranslationError.cancelled }
         agentRunInProgress = true
         defer { agentRunInProgress = false }
+
+        // Journal this run. `defer` clears it for success, failure and cancel; a
+        // killed process leaves the entry, which is what marks the chapter as
+        // interrupted on the next launch (LLM output cannot be resumed reliably,
+        // so the answer is to translate it again from the start).
+        if let translationStore {
+            await translationStore.beginTranslation(
+                code: novel.code,
+                index: chapter.index,
+                language: language
+            )
+            defer {
+                let store = translationStore
+                let code = novel.code
+                let index = chapter.index
+                Task { await store.finishTranslation(code: code, index: index, language: language) }
+            }
+        }
         activityIsPrefetch = isPrefetch
         defer { activityIsPrefetch = false }
         let serial = generationSerial

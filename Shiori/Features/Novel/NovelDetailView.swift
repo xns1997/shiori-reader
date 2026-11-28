@@ -20,6 +20,7 @@ struct NovelDetailView: View {
     /// books; these are the "do a slice of this one work" paths.
     @State private var bookOps = BatchLibraryOperations()
     @State private var chapterSelection = ChapterSelection()
+    @State private var interruptedTranslations: [PendingTranslation] = []
     @State private var isSelectingChapters = false
     @State private var downloadTask: Task<Void, Never>?
     @State private var showGlossary = false
@@ -172,6 +173,7 @@ struct NovelDetailView: View {
         }
         .onAppear {
             Task { await refreshTitleTranslations() }
+            Task { await refreshInterruptedTranslations() }
             // Reading caches chapters; coming back from the reader must update the
             // "缓存 N / M 话" subtitle and the per-row download icons.
             Task {
@@ -206,6 +208,7 @@ struct NovelDetailView: View {
         .onChange(of: bookOps.finishedRuns) { _, _ in
             chapterSelection.clear()
             Task { await refreshTitleTranslations() }
+            Task { await refreshInterruptedTranslations() }
             Task {
                 cachedIndexes = Set(await app.chapterCache.cachedIndexes(code: currentNovel.code))
             }
@@ -707,6 +710,9 @@ struct NovelDetailView: View {
 
     private func tableOfContents(detail: NovelDetail) -> some View {
         VStack(alignment: .leading, spacing: 12) {
+            if !interruptedTranslations.isEmpty {
+                interruptedCard(detail)
+            }
             SectionHeading("目录") {
                 HStack(spacing: 12) {
                     Text("\(detail.toc.count) 话")
@@ -810,6 +816,55 @@ struct NovelDetailView: View {
                 }
             }
         }
+    }
+
+    /// A previous run was killed mid-chapter. LLM output cannot be resumed
+    /// reliably, so the only offer is translating those chapters again.
+    private func interruptedCard(_ detail: NovelDetail) -> some View {
+        let indexes = interruptedTranslations.map(\.index).sorted()
+        let preview = indexes.prefix(3).map(String.init).joined(separator: " / ")
+        let suffix = indexes.count > 3 ? " 等 \(indexes.count) 话" : " \(indexes.count) 话"
+        return HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "exclamationmark.arrow.trianglehead.counterclockwise")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(Palette.vermilion)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("上次翻译被中断")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Palette.ink)
+                Text("第 \(preview) 话\(suffix)没有完成，需要从头重新翻译。")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Palette.inkSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 8)
+            Button {
+                retranslateInterrupted(detail)
+            } label: {
+                Label("重新翻译", systemImage: "arrow.clockwise")
+            }
+            .buttonStyle(SelectionActionStyle(isPrimary: true))
+            .disabled(bookOps.isRunning)
+        }
+        .padding(11)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(Palette.vermilionSoft.opacity(0.5))
+        )
+    }
+
+    private func retranslateInterrupted(_ detail: NovelDetail) {
+        let indexes = Set(interruptedTranslations.map(\.index))
+        let chapters = detail.toc.filter { indexes.contains($0.index) }
+        guard !chapters.isEmpty else { return }
+        let book = shelfBook ?? ShelfBook.new(currentNovel)
+        isSelectingChapters = false
+        bookOps.startTranslating(chapters: chapters, book: book, app: app)
+    }
+
+    private func refreshInterruptedTranslations() async {
+        let all = await app.translationStore.interruptedTranslations()
+        interruptedTranslations = all.filter { $0.code == currentNovel.code }
     }
 
     /// Quick range helpers plus the two actions for the current selection.
