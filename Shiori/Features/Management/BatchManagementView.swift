@@ -20,7 +20,10 @@ struct BatchManagementView: View {
     @State private var cacheCounts: [String: Int] = [:]
     @State private var translationCounts: [String: Int] = [:]
     @State private var isLoadingStats = true
-    @State private var translationScope: BatchTranslationScope = .cached
+    /// Batch management is deliberately all-or-nothing: it translates every
+    /// chapter of every selected work. Translating a slice of one book lives on
+    /// that book's detail page.
+    private let translationScope: BatchTranslationScope = .all
     @State private var operations = BatchLibraryOperations()
     @State private var showCacheConfirmation = false
     @State private var showTranslationConfirmation = false
@@ -57,16 +60,14 @@ struct BatchManagementView: View {
         selectedBooks.reduce(0) { $0 + max(1, $1.novel.chapterCount) }
     }
 
-    private var totalCachedChapters: Int {
-        selectedBooks.reduce(0) { $0 + (cacheCounts[$1.id] ?? 0) }
-    }
-
     private var estimatedTranslationChapters: Int {
         selectedBooks.reduce(0) { total, book in
             let translated = translationCounts[book.id] ?? 0
             switch translationScope {
             case .cached:
                 return total + max(0, (cacheCounts[book.id] ?? 0) - translated)
+            case .all:
+                return total + max(0, max(1, book.novel.chapterCount) - translated)
             case .firstThree, .firstFive, .firstTen:
                 let limit = translationScope.chapterLimit ?? 3
                 let planned = min(limit, max(1, book.novel.chapterCount))
@@ -107,21 +108,21 @@ struct BatchManagementView: View {
             }
         }
         .confirmationDialog(
-            "缓存所选作品？",
+            "全部缓存所选作品？",
             isPresented: $showCacheConfirmation,
             titleVisibility: .visible
         ) {
-            Button("开始缓存") { startCaching() }
+            Button("全部缓存") { startCaching() }
             Button("取消", role: .cancel) { }
         } message: {
-            Text("会检查并补齐所选 \(selectedBooks.count) 本作品约 \(estimatedCacheChapters) 话。已缓存章节会自动跳过，完成后固定保留，不参与自动清理。")
+            Text("会缓存所选 \(selectedBooks.count) 本作品的全部约 \(estimatedCacheChapters) 话。已缓存章节会自动跳过，完成后固定保留，不参与自动清理。")
         }
         .confirmationDialog(
-            "翻译所选作品？",
+            "全部翻译所选作品？",
             isPresented: $showTranslationConfirmation,
             titleVisibility: .visible
         ) {
-            Button("开始翻译") { startTranslating() }
+            Button("全部翻译") { startTranslating() }
             Button("取消", role: .cancel) { }
         } message: {
             Text(translationConfirmationMessage)
@@ -373,24 +374,15 @@ struct BatchManagementView: View {
     private var actionRow: some View {
         VStack(spacing: 9) {
             HStack(spacing: 6) {
-                Text("翻译范围")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(Palette.inkSecondary)
-                Picker("翻译范围", selection: $translationScope) {
-                    ForEach(BatchTranslationScope.allCases) { scope in
-                        Text(scope.title).tag(scope)
-                    }
-                }
-                .labelsHidden()
-                .pickerStyle(.menu)
-                .tint(Palette.vermilion)
+                Image(systemName: "info.circle")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(Palette.inkTertiary)
+                Text("批量操作为整本处理；只想翻译某几话，请在作品页用“翻译本作”。")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(Palette.inkTertiary)
+                    .lineLimit(2)
                 Spacer(minLength: 6)
-                if app.modelStore.isInstalled {
-                    Text(translationScope.explanation)
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(Palette.inkTertiary)
-                        .lineLimit(1)
-                } else {
+                if !app.modelStore.isInstalled {
                     Label("需要本地模型", systemImage: "cpu")
                         .font(.system(size: 10.5, weight: .medium))
                         .foregroundStyle(Palette.vermilion)
@@ -439,7 +431,7 @@ struct BatchManagementView: View {
                 Button {
                     showCacheConfirmation = true
                 } label: {
-                    Label("缓存", systemImage: "arrow.down.to.line")
+                    Label("全部缓存", systemImage: "arrow.down.to.line")
                 }
                 .buttonStyle(SecondaryButtonStyle())
                 .disabled(selection.isEmpty)
@@ -447,7 +439,7 @@ struct BatchManagementView: View {
                 Button {
                     requestTranslation()
                 } label: {
-                    Label("翻译", systemImage: "character.bubble")
+                    Label("全部翻译", systemImage: "character.bubble")
                 }
                 .buttonStyle(PrimaryButtonStyle())
                 .disabled(selection.isEmpty || !app.modelStore.isInstalled)
@@ -456,11 +448,10 @@ struct BatchManagementView: View {
     }
 
     private var translationConfirmationMessage: String {
-        let scope = translationScope.title
         if isLoadingStats {
-            return "范围：\(scope)。正在统计可翻译章节，开始后会逐章翻译，已有译文自动跳过。请保持应用在前台。"
+            return "会逐章翻译所选作品的全部章节，正在统计可翻译话数。已有译文自动跳过，请保持应用在前台。"
         }
-        return "范围：\(scope)，预计 \(estimatedTranslationChapters) 话。会逐章使用本地模型翻译，已有译文自动跳过；期间请保持应用在前台。"
+        return "会逐章翻译所选作品的全部章节，预计 \(estimatedTranslationChapters) 话。已有译文自动跳过；期间请保持应用在前台。"
     }
 
     // MARK: - Actions
@@ -506,25 +497,14 @@ struct BatchManagementView: View {
             ))
             return
         }
-        if translationScope == .cached, !isLoadingStats {
-            if totalCachedChapters == 0 {
-                operations.announce(.init(
-                    symbol: "tray",
-                    title: "还没有可翻译的缓存",
-                    detail: "请先批量缓存章节，或把翻译范围改为“每本前 3 话”。",
-                    isWarning: true
-                ))
-                return
-            }
-            if estimatedTranslationChapters == 0 {
-                operations.announce(.init(
-                    symbol: "checkmark.circle",
-                    title: "无需翻译",
-                    detail: "所选作品的缓存章节都已有译文。",
-                    isWarning: false
-                ))
-                return
-            }
+        if estimatedTranslationChapters == 0, !isLoadingStats {
+            operations.announce(.init(
+                symbol: "checkmark.circle",
+                title: "无需翻译",
+                detail: "所选作品的全部章节都已有译文。",
+                isWarning: false
+            ))
+            return
         }
         showTranslationConfirmation = true
     }

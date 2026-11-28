@@ -1,21 +1,26 @@
 import Foundation
 import Observation
 
-/// Which chapters a batch translation run should cover.
+/// Which chapters a translation run should cover.
+///
+/// The batch screen always uses `.all` ("全部翻译"); the narrower scopes exist for
+/// translating a chosen slice of a single work from its detail page.
 enum BatchTranslationScope: String, CaseIterable, Identifiable {
     case cached
     case firstThree
     case firstFive
     case firstTen
+    case all
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
         case .cached: "已缓存章节"
-        case .firstThree: "每本前 3 话"
-        case .firstFive: "每本前 5 话"
-        case .firstTen: "每本前 10 话"
+        case .firstThree: "前 3 话"
+        case .firstFive: "前 5 话"
+        case .firstTen: "前 10 话"
+        case .all: "全部章节"
         }
     }
 
@@ -23,17 +28,22 @@ enum BatchTranslationScope: String, CaseIterable, Identifiable {
         switch self {
         case .cached: "只处理已缓存且尚无译文的章节"
         case .firstThree, .firstFive, .firstTen: "从第 1 话开始，已有译文会跳过"
+        case .all: "整本逐章翻译，已有译文会跳过"
         }
     }
 
+    /// Number of leading chapters, or nil when the scope is not a prefix.
     var chapterLimit: Int? {
         switch self {
-        case .cached: nil
+        case .cached, .all: nil
         case .firstThree: 3
         case .firstFive: 5
         case .firstTen: 10
         }
     }
+
+    /// True when the scope is a leading slice of the table of contents.
+    var isPrefix: Bool { chapterLimit != nil }
 }
 
 /// Runs shelf-wide batch work outside the view so progress survives list
@@ -275,6 +285,8 @@ final class BatchLibraryOperations {
                 total += await app.chapterCache.count(code: book.novel.code)
             }
             return total
+        case .all:
+            return books.reduce(0) { $0 + max(1, $1.novel.chapterCount) }
         case .firstThree, .firstFive, .firstTen:
             let limit = scope.chapterLimit ?? 3
             return books.reduce(0) { $0 + min(limit, max(1, $1.novel.chapterCount)) }
@@ -442,7 +454,7 @@ final class BatchLibraryOperations {
                 )
             }
             let hint = scope == .cached
-                ? "所选作品还没有缓存章节。请先批量缓存，或把范围改为“每本前 3 话”。"
+                ? "所选作品还没有缓存章节。请先缓存本作，或改选“前 3 话 / 全部章节”。"
                 : "所选作品没有可翻译的章节。"
             return Notice(
                 symbol: "tray",
@@ -470,7 +482,7 @@ final class BatchLibraryOperations {
                                  language: TranslationLanguage,
                                  app: AppEnvironment) async throws -> TranslationPlan {
         try Task.checkCancellation()
-        guard let limit = scope.chapterLimit else {
+        if scope == .cached {
             let indexes = await app.chapterCache.cachedIndexes(code: book.novel.code)
             var targets: [TOCChapter] = []
             var skipped = 0
@@ -496,9 +508,11 @@ final class BatchLibraryOperations {
 
         let loaded = try await app.repository.detail(for: book.novel)
         app.library.updateNovel(loaded.novel)
+        // `.all` walks the whole table of contents; the prefix scopes stop early.
+        let chapters = scope.chapterLimit.map { Array(loaded.toc.prefix($0)) } ?? loaded.toc
         var targets: [TOCChapter] = []
         var skipped = 0
-        for chapter in loaded.toc.prefix(limit) {
+        for chapter in chapters {
             try Task.checkCancellation()
             if await app.translationStore.has(
                 code: book.novel.code,

@@ -16,6 +16,9 @@ struct NovelDetailView: View {
     @State private var cachedIndexes: Set<Int> = []
     @State private var translatedChapterTitles: [Int: String] = [:]
     @State private var downloadProgress: (completed: Int, total: Int)?
+    /// Per-book translation runs. Batch management only does whole books; this is
+    /// the "translate a slice of this one work" path.
+    @State private var translationOps = BatchLibraryOperations()
     @State private var downloadTask: Task<Void, Never>?
     @State private var showGlossary = false
     @State private var showExpandedTOC = false
@@ -175,6 +178,13 @@ struct NovelDetailView: View {
                 }
         )
         #endif
+        .overlay(alignment: .bottom) { translationOverlay }
+        .onChange(of: translationOps.finishedRuns) { _, _ in
+            Task { await refreshTitleTranslations() }
+            Task {
+                cachedIndexes = Set(await app.chapterCache.cachedIndexes(code: currentNovel.code))
+            }
+        }
         .confirmationDialog("缓存全本？", isPresented: $showDownloadConfirmation, titleVisibility: .visible) {
             Button("开始缓存") {
                 if let detail { startDownload(detail: detail) }
@@ -516,6 +526,21 @@ struct NovelDetailView: View {
                         Label(downloadProgress == nil ? "缓存全本" : "缓存中", systemImage: "arrow.down.to.line")
                     }
                     .disabled(downloadProgress != nil)
+                    Menu {
+                        ForEach(BatchTranslationScope.allCases) { scope in
+                            Button {
+                                startBookTranslation(scope)
+                            } label: {
+                                Label(scope.title, systemImage: "character.bubble")
+                            }
+                            .help(scope.explanation)
+                        }
+                    } label: {
+                        Label("翻译本作", systemImage: "character.bubble")
+                    }
+                    // Kept enabled without a model so the tap can explain why
+                    // (a greyed-out item gives no reason).
+                    .disabled(translationOps.isRunning)
                 } label: {
                     HStack(spacing: 7) {
                         Image(systemName: "ellipsis.circle")
@@ -918,6 +943,90 @@ struct NovelDetailView: View {
                 errorMessage = error.localizedDescription
             }
             isLoading = false
+        }
+    }
+
+    /// Translates a chosen slice of this work. Whole-library translation lives in
+    /// batch management; this keeps the per-book, per-range path available.
+    private func startBookTranslation(_ scope: BatchTranslationScope) {
+        guard !translationOps.isRunning else { return }
+        guard app.modelStore.isInstalled else {
+            app.showToast("请先在设置中安装翻译模型", symbol: "cpu")
+            return
+        }
+        guard !app.translation.activity.isBusy else {
+            app.showToast("正在翻译其他章节，请稍候", symbol: "hourglass")
+            return
+        }
+        let book = shelfBook ?? ShelfBook.new(currentNovel)
+        translationOps.startTranslating([book], scope: scope, app: app)
+    }
+
+    @ViewBuilder
+    private var translationOverlay: some View {
+        if translationOps.isRunning || translationOps.notice != nil {
+            VStack(spacing: 8) {
+                if translationOps.isRunning {
+                    VStack(alignment: .leading, spacing: 7) {
+                        HStack(spacing: 9) {
+                            ProgressView().controlSize(.small).tint(Palette.vermilion)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(translationOps.headline)
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(Palette.ink)
+                                if !translationOps.detail.isEmpty {
+                                    Text(translationOps.detail)
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(Palette.inkSecondary)
+                                        .lineLimit(1)
+                                }
+                            }
+                            Spacer(minLength: 8)
+                            Button("取消") { translationOps.cancel() }
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(Palette.vermilion)
+                                .buttonStyle(.plain)
+                                .disabled(translationOps.isCancelling)
+                                .accessibilityLabel("取消本次翻译")
+                        }
+                        ProgressView(value: min(max(translationOps.progress, 0), 1))
+                            .tint(Palette.vermilion)
+                    }
+                    .padding(12)
+                } else if let notice = translationOps.notice {
+                    HStack(alignment: .top, spacing: 9) {
+                        Image(systemName: notice.symbol)
+                            .foregroundStyle(notice.isWarning ? Palette.vermilion : Palette.inkSecondary)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(notice.title)
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(Palette.ink)
+                            Text(notice.detail)
+                                .font(.system(size: 11))
+                                .foregroundStyle(Palette.inkSecondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer(minLength: 8)
+                        Button("关闭") { translationOps.dismissNotice() }
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(Palette.vermilion)
+                            .buttonStyle(.plain)
+                    }
+                    .padding(12)
+                }
+            }
+            .frame(maxWidth: 560)
+            .background(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(.regularMaterial)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .stroke(Palette.line.opacity(0.6), lineWidth: 0.6)
+                    )
+            )
+            .padding(.horizontal, 16)
+            .padding(.bottom, 16)
+            .transition(.opacity.combined(with: .offset(y: 8)))
         }
     }
 
