@@ -16,9 +16,11 @@ struct NovelDetailView: View {
     @State private var cachedIndexes: Set<Int> = []
     @State private var translatedChapterTitles: [Int: String] = [:]
     @State private var downloadProgress: (completed: Int, total: Int)?
-    /// Per-book translation runs. Batch management only does whole books; this is
-    /// the "translate a slice of this one work" path.
-    @State private var translationOps = BatchLibraryOperations()
+    /// Per-book batch runs (cache / translate). Batch management only does whole
+    /// books; these are the "do a slice of this one work" paths.
+    @State private var bookOps = BatchLibraryOperations()
+    @State private var chapterSelection = ChapterSelection()
+    @State private var isSelectingChapters = false
     @State private var downloadTask: Task<Void, Never>?
     @State private var showGlossary = false
     @State private var showExpandedTOC = false
@@ -179,7 +181,8 @@ struct NovelDetailView: View {
         )
         #endif
         .overlay(alignment: .bottom) { translationOverlay }
-        .onChange(of: translationOps.finishedRuns) { _, _ in
+        .onChange(of: bookOps.finishedRuns) { _, _ in
+            chapterSelection.clear()
             Task { await refreshTitleTranslations() }
             Task {
                 cachedIndexes = Set(await app.chapterCache.cachedIndexes(code: currentNovel.code))
@@ -540,7 +543,7 @@ struct NovelDetailView: View {
                     }
                     // Kept enabled without a model so the tap can explain why
                     // (a greyed-out item gives no reason).
-                    .disabled(translationOps.isRunning)
+                    .disabled(bookOps.isRunning)
                 } label: {
                     HStack(spacing: 7) {
                         Image(systemName: "ellipsis.circle")
@@ -687,6 +690,16 @@ struct NovelDetailView: View {
                     Text("\(detail.toc.count) 话")
                         .font(.system(size: 11, weight: .medium, design: .rounded))
                         .foregroundStyle(Palette.inkTertiary)
+                    Button(isSelectingChapters ? "完成" : "选择") {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            isSelectingChapters.toggle()
+                            if !isSelectingChapters { chapterSelection.clear() }
+                        }
+                    }
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(Palette.vermilion)
+                    .buttonStyle(.plain)
+                    .accessibilityHint("进入后可以按章节多选，批量缓存或翻译")
                     Button {
                         showExpandedTOC = true
                     } label: {
@@ -702,6 +715,10 @@ struct NovelDetailView: View {
                     .help("展开完整目录")
                     .accessibilityLabel("展开完整目录")
                 }
+            }
+
+            if isSelectingChapters {
+                chapterSelectionBar(detail)
             }
 
             if detail.toc.count > 10 {
@@ -786,15 +803,105 @@ struct NovelDetailView: View {
         }
     }
 
+    /// Quick range helpers plus the two actions for the current selection.
+    private func chapterSelectionBar(_ detail: NovelDetail) -> some View {
+        let order = detail.toc.map(\.index)
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Text(chapterSelection.isEmpty ? "点章节开始选择" : "已选 \(chapterSelection.count) 话")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(Palette.inkSecondary)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                Button("清除") { chapterSelection.clear() }
+                    .buttonStyle(SelectionChipStyle())
+                    .disabled(chapterSelection.isEmpty)
+            }
+
+            // Two rows so the chips never squeeze the count on a phone.
+            HStack(spacing: 6) {
+                ForEach([10, 20, 50], id: \.self) { length in
+                    Button("后 \(length)") {
+                        chapterSelection.extendForward(length: length, order: order)
+                    }
+                    .buttonStyle(SelectionChipStyle())
+                    .help("从当前章节起向后选中 \(length) 章")
+                    .accessibilityLabel("向后选中 \(length) 章")
+                }
+                Button("全部") { chapterSelection.selectAll(order) }
+                    .buttonStyle(SelectionChipStyle())
+                Spacer(minLength: 0)
+            }
+
+            HStack(spacing: 8) {
+                Button {
+                    cacheSelected(detail)
+                } label: {
+                    Label("缓存所选", systemImage: "arrow.down.to.line")
+                }
+                .buttonStyle(SecondaryButtonStyle())
+                .disabled(chapterSelection.isEmpty || bookOps.isRunning)
+
+                Button {
+                    translateSelected(detail)
+                } label: {
+                    Label("翻译所选", systemImage: "character.bubble")
+                }
+                .buttonStyle(PrimaryButtonStyle())
+                .disabled(chapterSelection.isEmpty || bookOps.isRunning)
+            }
+        }
+        .padding(10)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(Palette.paperDeep.opacity(0.5))
+        )
+    }
+
+    private func cacheSelected(_ detail: NovelDetail) {
+        let chapters = detail.toc.filter { chapterSelection.contains($0.index) }
+        guard !chapters.isEmpty else { return }
+        let book = shelfBook ?? ShelfBook.new(currentNovel)
+        bookOps.startCaching(chapters: chapters, book: book, app: app)
+    }
+
+    private func translateSelected(_ detail: NovelDetail) {
+        let chapters = detail.toc.filter { chapterSelection.contains($0.index) }
+        guard !chapters.isEmpty else { return }
+        guard app.modelStore.isInstalled else {
+            app.showToast("请先在设置中安装翻译模型", symbol: "cpu")
+            return
+        }
+        guard !app.translation.activity.isBusy else {
+            app.showToast("正在翻译其他章节，请稍候", symbol: "hourglass")
+            return
+        }
+        let book = shelfBook ?? ShelfBook.new(currentNovel)
+        bookOps.startTranslating(chapters: chapters, book: book, app: app)
+    }
+
     private func chapterRow(_ chapter: TOCChapter, group: ChapterGroup) -> some View {
         HStack(spacing: 9) {
+            if isSelectingChapters {
+                Image(systemName: chapterSelection.contains(chapter.index)
+                      ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 14))
+                    .foregroundStyle(chapterSelection.contains(chapter.index)
+                                     ? Palette.vermilion : Palette.inkTertiary)
+                    .frame(width: 18)
+                    .accessibilityHidden(true)
+            }
             Text(String(format: "%03d", chapter.index))
                 .font(.system(size: 11, weight: .medium, design: .monospaced))
                 .foregroundStyle(chapter.index == currentChapterIndex ? Palette.vermilion : Palette.inkTertiary)
                 .frame(width: 27, alignment: .trailing)
 
             Button {
-                app.openReader(novel: currentNovel, chapterIndex: chapter.index)
+                if isSelectingChapters {
+                    chapterSelection.toggle(chapter.index)
+                } else {
+                    app.openReader(novel: currentNovel, chapterIndex: chapter.index)
+                }
             } label: {
                 HStack(spacing: 6) {
                     VStack(alignment: .leading, spacing: 2) {
@@ -829,6 +936,9 @@ struct NovelDetailView: View {
             }
             .buttonStyle(.plain)
             .macHoverRow(cornerRadius: 8)
+            .accessibilityAddTraits(
+                isSelectingChapters && chapterSelection.contains(chapter.index) ? .isSelected : []
+            )
             .padding(.vertical, 10)
             .padding(.trailing, 14)
         }
@@ -949,7 +1059,7 @@ struct NovelDetailView: View {
     /// Translates a chosen slice of this work. Whole-library translation lives in
     /// batch management; this keeps the per-book, per-range path available.
     private func startBookTranslation(_ scope: BatchTranslationScope) {
-        guard !translationOps.isRunning else { return }
+        guard !bookOps.isRunning else { return }
         guard app.modelStore.isInstalled else {
             app.showToast("请先在设置中安装翻译模型", symbol: "cpu")
             return
@@ -959,41 +1069,41 @@ struct NovelDetailView: View {
             return
         }
         let book = shelfBook ?? ShelfBook.new(currentNovel)
-        translationOps.startTranslating([book], scope: scope, app: app)
+        bookOps.startTranslating([book], scope: scope, app: app)
     }
 
     @ViewBuilder
     private var translationOverlay: some View {
-        if translationOps.isRunning || translationOps.notice != nil {
+        if bookOps.isRunning || bookOps.notice != nil {
             VStack(spacing: 8) {
-                if translationOps.isRunning {
+                if bookOps.isRunning {
                     VStack(alignment: .leading, spacing: 7) {
                         HStack(spacing: 9) {
                             ProgressView().controlSize(.small).tint(Palette.vermilion)
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(translationOps.headline)
+                                Text(bookOps.headline)
                                     .font(.system(size: 12, weight: .semibold))
                                     .foregroundStyle(Palette.ink)
-                                if !translationOps.detail.isEmpty {
-                                    Text(translationOps.detail)
+                                if !bookOps.detail.isEmpty {
+                                    Text(bookOps.detail)
                                         .font(.system(size: 11))
                                         .foregroundStyle(Palette.inkSecondary)
                                         .lineLimit(1)
                                 }
                             }
                             Spacer(minLength: 8)
-                            Button("取消") { translationOps.cancel() }
+                            Button("取消") { bookOps.cancel() }
                                 .font(.system(size: 11, weight: .semibold))
                                 .foregroundStyle(Palette.vermilion)
                                 .buttonStyle(.plain)
-                                .disabled(translationOps.isCancelling)
+                                .disabled(bookOps.isCancelling)
                                 .accessibilityLabel("取消本次翻译")
                         }
-                        ProgressView(value: min(max(translationOps.progress, 0), 1))
+                        ProgressView(value: min(max(bookOps.progress, 0), 1))
                             .tint(Palette.vermilion)
                     }
                     .padding(12)
-                } else if let notice = translationOps.notice {
+                } else if let notice = bookOps.notice {
                     HStack(alignment: .top, spacing: 9) {
                         Image(systemName: notice.symbol)
                             .foregroundStyle(notice.isWarning ? Palette.vermilion : Palette.inkSecondary)
@@ -1007,7 +1117,7 @@ struct NovelDetailView: View {
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                         Spacer(minLength: 8)
-                        Button("关闭") { translationOps.dismissNotice() }
+                        Button("关闭") { bookOps.dismissNotice() }
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(Palette.vermilion)
                             .buttonStyle(.plain)

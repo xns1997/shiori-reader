@@ -401,6 +401,32 @@ private struct PrimaryButtonStyleBody: View {
     }
 }
 
+/// Compact capsule used by the range helpers ("后 10", "全部", "清除") in chapter
+/// selection bars.
+struct SelectionChipStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 11, weight: .medium))
+            .lineLimit(1)
+            .foregroundStyle(isEnabled ? Palette.ink : Palette.inkTertiary)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 5)
+            .background(
+                Capsule(style: .continuous)
+                    .fill(Palette.paper.opacity(configuration.isPressed ? 0.95 : 0.75))
+            )
+            .overlay(
+                Capsule(style: .continuous)
+                    .stroke(Palette.line.opacity(0.6), lineWidth: 0.6)
+            )
+            .opacity(isEnabled ? 1 : 0.55)
+            .scaleEffect(configuration.isPressed ? 0.96 : 1)
+            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+    }
+}
+
 struct SecondaryButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         SecondaryButtonStyleBody(configuration: configuration)

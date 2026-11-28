@@ -5,8 +5,12 @@ import SwiftUI
 struct ReaderTOCDrawer: View {
     let viewModel: ReaderViewModel
     let onClose: () -> Void
+    @Environment(AppEnvironment.self) private var app
     @State private var query = ""
     @State private var dragOffset: CGFloat = 0
+    @State private var selection = ChapterSelection()
+    @State private var isSelecting = false
+    @State private var bookOps = BatchLibraryOperations()
 
     private var groups: [ChapterGroup] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -86,6 +90,10 @@ struct ReaderTOCDrawer: View {
                             }
                         }
                     }
+                    if isSelecting || bookOps.isRunning || bookOps.notice != nil {
+                        PageRule().opacity(0.55)
+                        selectionFooter
+                    }
                 }
                 .frame(width: width, height: geo.size.height)
                 .background(Palette.paper.ignoresSafeArea())
@@ -94,6 +102,9 @@ struct ReaderTOCDrawer: View {
                 .transition(.move(edge: .leading))
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        }
+        .onChange(of: bookOps.finishedRuns) { _, _ in
+            selection.clear()
         }
     }
 
@@ -108,6 +119,18 @@ struct ReaderTOCDrawer: View {
                     .foregroundStyle(Palette.inkTertiary)
             }
             Spacer()
+            Button(isSelecting ? "完成" : "选择") {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    isSelecting.toggle()
+                    if !isSelecting { selection.clear() }
+                }
+            }
+            .font(.system(size: 11.5, weight: .medium))
+            .foregroundStyle(Palette.vermilion)
+            .buttonStyle(.plain)
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
+            .accessibilityHint("进入后可以按章节多选，批量缓存或翻译")
             Button {
                 onClose()
             } label: {
@@ -145,6 +168,145 @@ struct ReaderTOCDrawer: View {
         )
     }
 
+    /// Range helpers and the two actions, shown while selecting. While a run is
+    /// active the same area shows its progress (and a cancel), then its result.
+    @ViewBuilder
+    private var selectionFooter: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if bookOps.isRunning {
+                HStack(spacing: 9) {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .tint(Palette.vermilion)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(bookOps.headline)
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(Palette.ink)
+                            .lineLimit(1)
+                        if !bookOps.detail.isEmpty {
+                            Text(bookOps.detail)
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(Palette.inkTertiary)
+                                .lineLimit(1)
+                        }
+                    }
+                    Spacer(minLength: 6)
+                    Button("取消") { bookOps.cancel() }
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Palette.vermilion)
+                        .buttonStyle(.plain)
+                        .disabled(bookOps.isCancelling)
+                        .accessibilityLabel("取消本次任务")
+                }
+                ProgressView(value: min(max(bookOps.progress, 0), 1))
+                    .tint(Palette.vermilion)
+            } else if let notice = bookOps.notice {
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: notice.symbol)
+                        .foregroundStyle(notice.isWarning ? Palette.vermilion : Palette.inkSecondary)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(notice.title)
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(Palette.ink)
+                        Text(notice.detail)
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(Palette.inkTertiary)
+                            .lineLimit(3)
+                    }
+                    Spacer(minLength: 6)
+                    Button("关闭") { bookOps.dismissNotice() }
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Palette.vermilion)
+                        .buttonStyle(.plain)
+                }
+            } else if isSelecting {
+                HStack(spacing: 6) {
+                    Text(selection.isEmpty ? "点章节开始选择" : "已选 \(selection.count) 话")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(Palette.inkSecondary)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    Button("清除") { selection.clear() }
+                        .buttonStyle(SelectionChipStyle())
+                        .disabled(selection.isEmpty)
+                }
+
+                HStack(spacing: 6) {
+                    ForEach([10, 20, 50], id: \.self) { length in
+                        Button("后 \(length)") {
+                            selection.extendForward(length: length, order: orderIndexes)
+                        }
+                        .buttonStyle(SelectionChipStyle())
+                        .accessibilityLabel("向后选中 \(length) 章")
+                    }
+                    Button("全部") { selection.selectAll(orderIndexes) }
+                        .buttonStyle(SelectionChipStyle())
+                    Spacer(minLength: 0)
+                }
+
+                HStack(spacing: 8) {
+                    Button {
+                        cacheSelected()
+                    } label: {
+                        Label("缓存所选", systemImage: "arrow.down.to.line")
+                    }
+                    .buttonStyle(SecondaryButtonStyle())
+                    .disabled(selection.isEmpty || bookOps.isRunning)
+
+                    Button {
+                        translateSelected()
+                    } label: {
+                        Label("翻译所选", systemImage: "character.bubble")
+                    }
+                    .buttonStyle(PrimaryButtonStyle())
+                    .disabled(selection.isEmpty || bookOps.isRunning)
+                }
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(Palette.paper)
+    }
+
+    private var orderIndexes: [Int] {
+        viewModel.toc.map(\.index)
+    }
+
+    private var selectedChapters: [TOCChapter] {
+        viewModel.toc.filter { selection.contains($0.index) }
+    }
+
+    private func cacheSelected() {
+        let chapters = selectedChapters
+        guard !chapters.isEmpty else { return }
+        bookOps.startCaching(
+            chapters: chapters,
+            book: ShelfBook.new(viewModel.novel),
+            app: app
+        )
+    }
+
+    private func translateSelected() {
+        let chapters = selectedChapters
+        guard !chapters.isEmpty else { return }
+        // The pipeline is single-tenant: a run started while the current chapter
+        // is still translating would be cancelled immediately.
+        guard !app.translation.activity.isBusy else {
+            bookOps.announce(.init(
+                symbol: "hourglass",
+                title: "正在翻译其他章节",
+                detail: "请等当前翻译结束后再开始。",
+                isWarning: true
+            ))
+            return
+        }
+        bookOps.startTranslating(
+            chapters: chapters,
+            book: ShelfBook.new(viewModel.novel),
+            app: app
+        )
+    }
+
     private func titleLines(for chapter: TOCChapter) -> (primary: String, secondary: String?) {
         let translated = viewModel.translatedChapterTitle(for: chapter.index)
         guard let translated, translated != chapter.title else {
@@ -158,6 +320,10 @@ struct ReaderTOCDrawer: View {
 
     private func chapterRow(_ chapter: TOCChapter) -> some View {
         Button {
+            if isSelecting {
+                selection.toggle(chapter.index)
+                return
+            }
             // Close first so the reader's own loading overlay is what the user
             // sees. Leaving the drawer up made the tap look dead (the overlay is
             // rendered behind it), and a second tap was silently dropped because
@@ -166,6 +332,15 @@ struct ReaderTOCDrawer: View {
             Task { await viewModel.jump(to: chapter.index) }
         } label: {
             HStack(spacing: 9) {
+                if isSelecting {
+                    Image(systemName: selection.contains(chapter.index)
+                          ? "checkmark.circle.fill" : "circle")
+                        .font(.system(size: 14))
+                        .foregroundStyle(selection.contains(chapter.index)
+                                         ? Palette.vermilion : Palette.inkTertiary)
+                        .frame(width: 18)
+                        .accessibilityHidden(true)
+                }
                 Text(String(format: "%03d", chapter.index))
                     .font(.system(size: 11, weight: .medium, design: .monospaced))
                     .foregroundStyle(chapter.index == viewModel.currentChapterIndex ? Palette.vermilion : Palette.inkTertiary)
@@ -199,6 +374,7 @@ struct ReaderTOCDrawer: View {
         }
         .buttonStyle(.plain)
         .macHoverRow(cornerRadius: 8)
+        .accessibilityAddTraits(isSelecting && selection.contains(chapter.index) ? .isSelected : [])
         .id(chapter.index)
     }
 }

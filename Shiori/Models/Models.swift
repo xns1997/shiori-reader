@@ -682,3 +682,59 @@ enum AppSection: String, CaseIterable, Identifiable, Hashable {
         [.home, .recommendations, .search, .bookshelf, .library]
     }
 }
+
+// MARK: - Chapter range selection
+
+/// Multi-selection of chapters, shared by the book page's table of contents and
+/// the reader's TOC drawer.
+///
+/// Selection is deliberately simple: tap rows, or grow a contiguous run forward
+/// from the anchor with the 10 / 20 / 50 shortcuts. The anchor is the chapter the
+/// user touched last, so "后 20 章" always means "the twenty starting here".
+struct ChapterSelection: Equatable {
+    private(set) var indexes: Set<Int> = []
+    private(set) var anchor: Int?
+
+    var isEmpty: Bool { indexes.isEmpty }
+    var count: Int { indexes.count }
+
+    func contains(_ index: Int) -> Bool { indexes.contains(index) }
+
+    mutating func toggle(_ index: Int) {
+        if indexes.contains(index) {
+            indexes.remove(index)
+            if anchor == index { anchor = indexes.max() }
+        } else {
+            indexes.insert(index)
+            anchor = index
+        }
+    }
+
+    /// Adds `length` chapters starting at the anchor (inclusive), so tapping
+    /// "后 10" on chapter 3 selects 3–12. Falls back to the first selected
+    /// chapter, then to the start of the book.
+    mutating func extendForward(length: Int, order: [Int]) {
+        guard !order.isEmpty else { return }
+        let startPosition: Int
+        if let anchor, let position = order.firstIndex(of: anchor) {
+            startPosition = position
+        } else if let position = indexes.compactMap({ order.firstIndex(of: $0) }).max() {
+            startPosition = position
+        } else {
+            startPosition = 0
+        }
+        let end = min(order.count, startPosition + max(1, length))
+        indexes.formUnion(order[startPosition..<end])
+        anchor = order[startPosition]
+    }
+
+    mutating func selectAll(_ order: [Int]) {
+        indexes.formUnion(order)
+        if anchor == nil { anchor = order.first }
+    }
+
+    mutating func clear() {
+        indexes.removeAll()
+        anchor = nil
+    }
+}

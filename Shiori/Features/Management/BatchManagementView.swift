@@ -377,7 +377,7 @@ struct BatchManagementView: View {
                 Image(systemName: "info.circle")
                     .font(.system(size: 10.5))
                     .foregroundStyle(Palette.inkTertiary)
-                Text("批量操作为整本处理；只想翻译某几话，请在作品页用“翻译本作”。")
+                Text("这里按整本处理；只想缓存/翻译某几话，请在作品页「选择」章节或「翻译本作」。")
                     .font(.system(size: 10.5))
                     .foregroundStyle(Palette.inkTertiary)
                     .lineLimit(2)

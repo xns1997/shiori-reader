@@ -527,6 +527,230 @@ final class BatchLibraryOperations {
         return TranslationPlan(targets: targets, skipped: skipped)
     }
 
+    // MARK: - Explicit chapter selections
+
+    /// Caches and pins a hand-picked run of chapters from one work. Batch
+    /// management stays whole-book; this serves the selection UI on the book page
+    /// and in the reader's table of contents.
+    func startCaching(chapters: [TOCChapter], book: ShelfBook, app: AppEnvironment) {
+        guard !isRunning, !chapters.isEmpty else { return }
+        begin(.caching, headline: "正在缓存所选章节…")
+        expectedSteps = max(1, chapters.count)
+        task = Task { [weak self] in
+            guard let self else { return }
+            let notice = await self.performCachingSelection(chapters: chapters, book: book, app: app)
+            self.complete(notice)
+        }
+    }
+
+    func startTranslating(chapters: [TOCChapter], book: ShelfBook, app: AppEnvironment) {
+        guard !isRunning, !chapters.isEmpty else { return }
+        begin(.translating, headline: "正在翻译所选章节…")
+        expectedSteps = max(1, chapters.count)
+        task = Task { [weak self] in
+            guard let self else { return }
+            let notice = await self.performTranslatingSelection(chapters: chapters, book: book, app: app)
+            self.complete(notice)
+        }
+    }
+
+    private func performCachingSelection(chapters: [TOCChapter],
+                                         book: ShelfBook,
+                                         app: AppEnvironment) async -> Notice {
+        await app.chapterCache.beginBulkCaching()
+        var cached = 0
+        var added = 0
+        var failures = 0
+        var firstFailure: String?
+        var cancelled = false
+        var consecutiveFailures = 0
+
+        for (offset, chapter) in chapters.enumerated() {
+            if Task.isCancelled {
+                cancelled = true
+                break
+            }
+            headline = "缓存《\(book.novel.title)》"
+            detail = "第 \(offset + 1) / \(chapters.count) 话 · 已缓存 \(cached) 话"
+            if await app.chapterCache.has(code: book.novel.code, index: chapter.index) {
+                cached += 1
+                consecutiveFailures = 0
+            } else {
+                do {
+                    _ = try await app.repository.chapter(
+                        novel: book.novel,
+                        index: chapter.index,
+                        fallbackTitle: chapter.title
+                    )
+                    cached += 1
+                    added += 1
+                    consecutiveFailures = 0
+                } catch {
+                    if error.isAppCancellation {
+                        cancelled = true
+                        break
+                    }
+                    failures += 1
+                    consecutiveFailures += 1
+                    if firstFailure == nil { firstFailure = error.localizedDescription }
+                    if consecutiveFailures >= Self.maxConsecutiveFailures { break }
+                }
+            }
+            advanceProgress()
+        }
+
+        if !cancelled, !Task.isCancelled {
+            let requested = Set(chapters.map(\.index))
+            let existing = Set(await app.chapterCache.cachedIndexes(code: book.novel.code))
+            await app.chapterCache.pin(
+                code: book.novel.code,
+                indexes: existing.intersection(requested)
+            )
+            await app.chapterCache.trimAutomaticCache()
+        }
+        await app.chapterCache.endBulkCaching()
+
+        if cancelled {
+            return Notice(
+                symbol: "xmark.circle",
+                title: "已取消缓存",
+                detail: "本次已缓存 \(cached) 话，其中新增 \(added) 话。",
+                isWarning: true
+            )
+        }
+        if failures > 0 {
+            var text = "\(cached) / \(chapters.count) 话可用。"
+            if let firstFailure { text += "\n\(firstFailure)" }
+            return Notice(
+                symbol: "exclamationmark.triangle",
+                title: "部分章节缓存失败",
+                detail: text,
+                isWarning: true
+            )
+        }
+        return Notice(
+            symbol: "arrow.down.circle.fill",
+            title: "缓存完成",
+            detail: "《\(book.novel.title)》已固定保留 \(cached) 话，其中新增 \(added) 话。",
+            isWarning: false
+        )
+    }
+
+    private func performTranslatingSelection(chapters: [TOCChapter],
+                                             book: ShelfBook,
+                                             app: AppEnvironment) async -> Notice {
+        guard app.modelStore.isInstalled else {
+            return Notice(
+                symbol: "cpu",
+                title: "缺少翻译模型",
+                detail: "请先在“设置 → 翻译模型”中安装本地模型。",
+                isWarning: true
+            )
+        }
+        let modelName = app.modelStore.model?.displayName ?? "Index-Translate-2B"
+        let language = app.bookTranslationSettings.language(for: book.novel.code)
+        var translated = 0
+        var skipped = 0
+        var failures = 0
+        var firstFailure: String?
+        var cancelled = false
+        var consecutiveFailures = 0
+
+        do {
+            headline = "正在加载翻译模型…"
+            detail = ""
+            try await app.translation.prepareModel()
+        } catch {
+            return Notice(
+                symbol: "cpu",
+                title: "模型加载失败",
+                detail: error.localizedDescription,
+                isWarning: true
+            )
+        }
+
+        for (offset, reference) in chapters.enumerated() {
+            if Task.isCancelled {
+                cancelled = true
+                break
+            }
+            headline = "翻译《\(book.novel.title)》"
+            detail = "第 \(offset + 1) / \(chapters.count) 话 · 已翻译 \(translated) 话"
+            do {
+                if await app.translationStore.has(
+                    code: book.novel.code,
+                    index: reference.index,
+                    language: language
+                ) {
+                    skipped += 1
+                    consecutiveFailures = 0
+                } else {
+                    let chapter = try await app.repository.chapter(
+                        novel: book.novel,
+                        index: reference.index,
+                        fallbackTitle: reference.title
+                    )
+                    let result = try await app.translation.translateChapterWithAgent(
+                        chapter: chapter,
+                        novel: book.novel,
+                        language: language,
+                        glossaryStore: app.glossary,
+                        pageCharacterBudget: 700,
+                        modelName: modelName
+                    )
+                    try await app.translationStore.save(result)
+                    translated += 1
+                    consecutiveFailures = 0
+                }
+            } catch {
+                if Task.isCancelled
+                    || error.isAppCancellation
+                    || (error as? TranslationError) == .cancelled {
+                    cancelled = true
+                    break
+                }
+                failures += 1
+                consecutiveFailures += 1
+                if firstFailure == nil { firstFailure = error.localizedDescription }
+                if consecutiveFailures >= Self.maxConsecutiveFailures { break }
+            }
+            advanceProgress()
+        }
+
+        if cancelled {
+            return Notice(
+                symbol: "xmark.circle",
+                title: "已取消翻译",
+                detail: "已翻译 \(translated) 话 · 跳过 \(skipped) 话。已生成的译文会保留。",
+                isWarning: true
+            )
+        }
+        if failures > 0 {
+            var text = "已翻译 \(translated) 话 · 跳过 \(skipped) 话 · \(failures) 话失败。"
+            if let firstFailure { text += "\n\(firstFailure)" }
+            return Notice(
+                symbol: "exclamationmark.triangle",
+                title: "部分章节翻译失败",
+                detail: text,
+                isWarning: true
+            )
+        }
+        if translated == 0 {
+            return Notice(
+                symbol: "checkmark.circle",
+                title: "无需翻译",
+                detail: "所选 \(chapters.count) 话都已有译文。",
+                isWarning: false
+            )
+        }
+        return Notice(
+            symbol: "character.bubble.fill",
+            title: "翻译完成",
+            detail: "《\(book.novel.title)》已翻译 \(translated) 话，跳过 \(skipped) 话。",
+            isWarning: false
+        )
+    }
+
     // MARK: - Clearing
 
     func clearCaches(_ books: [ShelfBook], app: AppEnvironment) {
