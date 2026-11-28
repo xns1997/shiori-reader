@@ -125,7 +125,7 @@ struct DataManagementView: View {
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Button {
-                    Task { await reload(force: true) }
+                    Task { await reload() }
                 } label: {
                     if isRefreshing {
                         ProgressView().controlSize(.small)
@@ -509,7 +509,7 @@ struct DataManagementView: View {
             HStack(spacing: 10) {
                 Button("去书架") { app.selectedSection = .bookshelf }
                     .buttonStyle(PrimaryButtonStyle())
-                Button("刷新") { Task { await reload(force: true) } }
+                Button("刷新") { Task { await reload() } }
                     .buttonStyle(SecondaryButtonStyle())
             }
         }
@@ -572,11 +572,13 @@ struct DataManagementView: View {
         await reload()
     }
 
-    private func reload(force: Bool = false) async {
+    private func reload() async {
         if books.isEmpty {
             isLoading = true
         }
-        if force { isRefreshing = true }
+        // Always mark the refresh: a single deletion triggers a full rescan and
+        // used to leave the list looking idle while it ran.
+        isRefreshing = true
         books = await DataInventory.snapshot(
             chapterCache: app.chapterCache,
             translationStore: app.translationStore,

@@ -1022,6 +1022,8 @@ struct PaperSearchField: View {
                         .font(.system(size: 14))
                         .foregroundStyle(Palette.inkSecondary)
                         .frame(width: 28, height: 28)
+                        // 44 pt hit area around a 14 pt glyph.
+                        .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)

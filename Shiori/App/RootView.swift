@@ -458,6 +458,9 @@ fileprivate struct AppMasthead: View {
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(Palette.inkSecondary)
                         .frame(width: 32, height: 32)
+                        // Visual size stays 32 pt; the hit area meets the 44 pt
+                        // minimum for motor-impaired users.
+                        .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(PressableStyle(scale: 0.92))
@@ -550,6 +553,8 @@ fileprivate struct AppMasthead: View {
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(Palette.inkSecondary)
                 .frame(width: 32, height: 32)
+                // Keep the glyph at 32 pt but give it the 44 pt minimum hit area.
+                .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
         }
         .buttonStyle(PressableStyle(scale: 0.92))
