@@ -64,27 +64,29 @@ struct SettingsView: View {
                     do {
                         try await app.chapterCache.removeAll()
                         try await app.chapterCache.clearTOC()
-                        await refreshSizes()
                         app.showToast("章节缓存已清除", symbol: "trash")
                     } catch {
                         AppErrorReporter.shared.report(error, context: "章节缓存清理失败")
                     }
+                    // A partial delete is the normal failure mode, so the sizes
+                    // must be re-read either way instead of keeping stale numbers.
+                    await refreshSizes()
                 }
             }
             Button("取消", role: .cancel) { }
         } message: {
-            Text("会同时清除自动缓存和离线固定的章节；不影响书架、阅读进度与译文缓存。")
+            Text("会同时清除自动缓存、离线固定的章节和各作品的目录缓存；不影响书架、阅读进度与译文缓存。")
         }
         .confirmationDialog("清除翻译缓存？", isPresented: $showClearTranslationsConfirmation, titleVisibility: .visible) {
             Button("清除全部译文", role: .destructive) {
                 Task {
                     do {
                         try await app.translationStore.removeAll()
-                        await refreshSizes()
                         app.showToast("译文缓存已清除", symbol: "character.bubble")
                     } catch {
                         AppErrorReporter.shared.report(error, context: "翻译缓存清理失败")
                     }
+                    await refreshSizes()
                 }
             }
             Button("取消", role: .cancel) { }
@@ -157,9 +159,7 @@ struct SettingsView: View {
 
     private var appearanceSection: some View {
         SettingsSection(title: "外观") {
-            NavigationLink {
-                AppIconSettingsView()
-            } label: {
+            NavigationLink(value: AppRoute.appIcon) {
                 AppIconSettingsRow()
             }
             .buttonStyle(.plain)
@@ -238,9 +238,7 @@ struct SettingsView: View {
 
     private var translationSection: some View {
         SettingsSection(title: "翻译") {
-            NavigationLink {
-                ModelSettingsView()
-            } label: {
+            NavigationLink(value: AppRoute.modelSettings) {
                 SettingsLine(
                     symbol: "cpu",
                     tint: Palette.moss,
@@ -252,9 +250,7 @@ struct SettingsView: View {
             }
             .buttonStyle(.plain)
             PageRule().padding(.leading, 36)
-            NavigationLink {
-                GlossaryView(novel: nil)
-            } label: {
+            NavigationLink(value: AppRoute.glossary) {
                 SettingsLine(
                     symbol: "character.book.closed",
                     tint: Palette.gold,
@@ -265,9 +261,7 @@ struct SettingsView: View {
             }
             .buttonStyle(.plain)
             PageRule().padding(.leading, 36)
-            NavigationLink {
-                PrefetchSettingsView()
-            } label: {
+            NavigationLink(value: AppRoute.prefetchSettings) {
                 SettingsLine(
                     symbol: "forward.frame",
                     tint: Palette.vermilion,
@@ -347,9 +341,7 @@ struct SettingsView: View {
             }
             .padding(.vertical, 10)
             PageRule()
-            NavigationLink {
-                DataManagementView()
-            } label: {
+            NavigationLink(value: AppRoute.data) {
                 SettingsLine(
                     symbol: "externaldrive",
                     tint: Palette.indigo,
@@ -386,9 +378,7 @@ struct SettingsView: View {
 
     private var aboutSection: some View {
         SettingsSection(title: "关于") {
-            NavigationLink {
-                AboutView()
-            } label: {
+            NavigationLink(value: AppRoute.about) {
                 SettingsLine(
                     symbol: "bookmark",
                     tint: Palette.vermilion,
@@ -656,6 +646,12 @@ struct ModelSettingsView: View {
                     app.modelStore.importError = nil
                     app.showToast("模型已导入", symbol: "cpu")
                 } catch {
+                    // Dismissing the file picker is not a failure. It used to
+                    // surface as a red "Cocoa 错误 3072" card.
+                    if (error as NSError).domain == NSCocoaErrorDomain,
+                       (error as NSError).code == NSUserCancelledError {
+                        return
+                    }
                     importError = error.localizedDescription
                     app.modelStore.importError = error.localizedDescription
                 }

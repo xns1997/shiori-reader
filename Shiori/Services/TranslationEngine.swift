@@ -199,13 +199,33 @@ enum TranslationPlanner {
         return result
     }
 
+    /// Sentence terminators we are willing to break a long paragraph on.
+    private static let sentenceTerminators: Set<Character> = ["。", "！", "？", "…", "」", "』"]
+
     private static func splitLongParagraph(_ text: String, limit: Int) -> [String] {
         var pieces: [String] = []
         var remaining = text
+        var safety = 0
         while remaining.count > limit {
+            // Defensive only: the branch below always advances `splitIndex` past
+            // `startIndex`, so this cannot trigger unless the split logic changes.
+            safety += 1
+            guard safety <= 10_000 else { break }
+
             let cutoff = remaining.index(remaining.startIndex, offsetBy: limit)
             let prefix = remaining[..<cutoff]
-            let splitIndex = prefix.lastIndex(where: { "。！？…」』".contains($0) }) ?? cutoff
+            let sentenceBreak = prefix.lastIndex(where: { sentenceTerminators.contains($0) })
+            // A break at `startIndex` means the previous cut already consumed the
+            // only terminator in range. Splitting there would yield an empty piece
+            // and leave `remaining` unchanged, which used to spin forever. Fall
+            // back to a hard cut so every iteration provably shortens the tail.
+            let splitIndex: String.Index
+            if let sentenceBreak, sentenceBreak > remaining.startIndex {
+                splitIndex = sentenceBreak
+            } else {
+                splitIndex = cutoff
+            }
+
             let piece = String(remaining[..<splitIndex]).trimmingCharacters(in: .whitespacesAndNewlines)
             if !piece.isEmpty { pieces.append(piece) }
             remaining = String(remaining[splitIndex...]).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -641,7 +661,12 @@ enum TranslationPlanner {
             if normalized == example { return true }
             if normalized.count <= example.count * 2 {
                 if normalized.contains(example) { return true }
-                if bigramSimilarity(normalized, example) >= 0.45 { return true }
+                // Short lines share most bigrams with the example by accident
+                // ("下着雨。" scored 0.60, "哥哥说。" 0.50), so they were rejected as
+                // echoes and the paragraph ended up untranslated. Only a near-copy
+                // counts for them; a real echo scores ~1.0 either way.
+                let threshold = normalized.count < 24 ? 0.75 : 0.45
+                if bigramSimilarity(normalized, example) >= threshold { return true }
             }
         }
         return false
@@ -1002,7 +1027,11 @@ enum TranslationPlanner {
             segments[number - 1] = text.trimmingCharacters(in: .whitespacesAndNewlines)
         }
 
-        guard segments.count == expectedCount else { return nil }
+        // The numbering has to cover exactly 1...expectedCount. A model that
+        // counts from 0, repeats a number or skips one still yields the right
+        // number of keys, and used to pass this check with every paragraph's
+        // translation shifted by one.
+        guard Set(segments.keys) == Set(0..<expectedCount) else { return nil }
         let ordered = (0..<expectedCount).map { segments[$0] ?? "" }
         // A segment that is just the few-shot example parroted back poisons
         // the cache with wrong translations; reject the whole parse so the
@@ -1033,15 +1062,99 @@ enum TranslationPlanner {
         return value.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    /// Rewrites any proper noun the model left in the source language. The scan
+    /// is a single pass over the *original* text with longest-match-first, so a
+    /// replacement can never be rewritten again (王→国王 used to turn 王子 into
+    /// 国王子) and リュト・ビリアン always wins over the shorter リュト,
+    /// independently of Swift's per-process dictionary ordering.
     static func enforceGlossary(_ text: String, glossary: [String: String]) -> String {
-        var result = text
-        for (source, target) in glossary where !target.isEmpty && source != target {
-            // A model sometimes leaves a proper noun in the source language even
-            // when the terminology constraint is present. Nudge it back.
-            if result.contains(source) {
-                result = result.replacingOccurrences(of: source, with: target)
+        let entries = glossary.filter { !$0.key.isEmpty && !$0.value.isEmpty && $0.key != $0.value }
+        guard !entries.isEmpty, !text.isEmpty else { return text }
+
+        var byFirst: [Character: [(key: [Character], target: String)]] = [:]
+        for entry in entries.sorted(by: { $0.key.count > $1.key.count }) {
+            let key = Array(entry.key)
+            guard let first = key.first else { continue }
+            byFirst[first, default: []].append((key, entry.value))
+        }
+
+        let source = Array(text)
+        var result = String()
+        result.reserveCapacity(text.count)
+        var index = 0
+        while index < source.count {
+            var matched = false
+            if let candidates = byFirst[source[index]] {
+                for candidate in candidates {
+                    let length = candidate.key.count
+                    guard index + length <= source.count else { continue }
+                    guard Array(source[index..<(index + length)]) == candidate.key else { continue }
+                    // A single character is almost always a fragment of a compound
+                    // (王 inside 王子 / 魔王 / 王都). Only enforce it standalone.
+                    if length == 1, isCompoundNeighbour(source, at: index) { continue }
+                    result.append(candidate.target)
+                    index += length
+                    matched = true
+                    break
+                }
+            }
+            if !matched {
+                result.append(source[index])
+                index += 1
             }
         }
         return result
+    }
+
+    private static func isCompoundNeighbour(_ characters: [Character], at index: Int) -> Bool {
+        let previous = index > 0 ? characters[index - 1] : nil
+        let next = index + 1 < characters.count ? characters[index + 1] : nil
+        if let previous, isIdeographic(previous) { return true }
+        if let next, isIdeographic(next) { return true }
+        // A kanji core inside a kana word (お兄さん) is a compound too. A lone
+        // character followed by a particle (王は / 王の / 王です) is a real
+        // standalone name and must still be enforced.
+        if let next, isParticle(next) { return false }
+        if let previous, isKana(previous), let next, isKana(next) { return true }
+        return false
+    }
+
+    /// Particles that mark the end of a noun in Japanese. Used only to tell a
+    /// standalone one-character name from a fragment inside a word.
+    private static let particles: Set<Character> = [
+        "は", "が", "を", "に", "で", "と", "も", "へ", "や", "の", "か", "ね", "よ", "ぞ", "ぜ", "わ"
+    ]
+
+    private static func isParticle(_ character: Character) -> Bool {
+        particles.contains(character)
+    }
+
+    private static func isIdeographic(_ character: Character) -> Bool {
+        character.unicodeScalars.contains { scalar in
+            (0x4E00...0x9FFF).contains(scalar.value)      // CJK Unified Ideographs
+                || (0x3400...0x4DBF).contains(scalar.value) // Extension A
+                || scalar.value == 0x3005                   // 々
+        }
+    }
+
+    private static func isKana(_ character: Character) -> Bool {
+        character.unicodeScalars.contains { scalar in
+            (0x3040...0x309F).contains(scalar.value)      // Hiragana
+                || (0x30A0...0x30FF).contains(scalar.value) // Katakana
+        }
+    }
+}
+
+extension Error {
+    /// Cancellation as reported by the llama bridge. Classified here because this
+    /// file is the one that can see `LlamaBridge`; the rest of the app should not
+    /// have to import it just to tell "the user cancelled" from a real failure.
+    var isEngineCancellation: Bool {
+        #if canImport(LlamaBridge)
+        if let llamaError = self as? LlamaError, case .cancelled = llamaError {
+            return true
+        }
+        #endif
+        return isAppCancellation
     }
 }

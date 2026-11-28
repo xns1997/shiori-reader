@@ -210,6 +210,14 @@ struct HomeView: View {
                     Task { await load(force: true) }
                 }
             } else {
+                // A failed pull-to-refresh used to be completely silent whenever
+                // the previous data was still on screen.
+                if let errorMessage {
+                    InlineErrorCard(message: "刷新失败，正在显示上次的内容：\(errorMessage)") {
+                        Task { await load(force: true) }
+                    }
+                    .padding(.vertical, 8)
+                }
                 LazyVStack(spacing: 0) {
                     PageRule()
                     ForEach(Array(ranking.prefix(showsAllRanking ? ranking.count : 5))) { item in

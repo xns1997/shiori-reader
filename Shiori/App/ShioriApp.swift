@@ -3,21 +3,15 @@ import SwiftUI
 @main
 struct ShioriApp: App {
     @State private var app = AppEnvironment()
-    @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
         WindowGroup {
             RootView()
                 .environment(app)
                 .preferredColorScheme(nil)
-                .onAppear { app.icons.start() }
-                .onChange(of: scenePhase) { _, phase in
-                    switch phase {
-                    case .active: app.icons.refresh()
-                    case .background: app.icons.suspendScheduling()
-                    default: break
-                    }
-                }
+                // Icon scheduling is driven from RootView, which also flushes the
+                // stores on the same phase changes. Wiring it twice refreshed a
+                // second time on every activation and disagreed about `.inactive`.
         }
         #if os(macOS)
         .defaultSize(width: 1240, height: 850)

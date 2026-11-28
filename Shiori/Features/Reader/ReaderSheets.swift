@@ -158,10 +158,12 @@ struct ReaderTOCDrawer: View {
 
     private func chapterRow(_ chapter: TOCChapter) -> some View {
         Button {
-            Task {
-                await viewModel.jump(to: chapter.index)
-                onClose()
-            }
+            // Close first so the reader's own loading overlay is what the user
+            // sees. Leaving the drawer up made the tap look dead (the overlay is
+            // rendered behind it), and a second tap was silently dropped because
+            // the chapter load was already in flight.
+            onClose()
+            Task { await viewModel.jump(to: chapter.index) }
         } label: {
             HStack(spacing: 9) {
                 Text(String(format: "%03d", chapter.index))

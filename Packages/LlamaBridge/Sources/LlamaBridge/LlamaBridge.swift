@@ -197,17 +197,24 @@ public final class LlamaRunner: @unchecked Sendable {
             initial.removeSubrange(Int(needed)..<initial.count)
         }
 
-        guard initial.count < contextLength - 32 else {
+        // Always leave room for at least one output token, and never budget more
+        // than the window has left. The old fixed 32-token reservation let a long
+        // prompt consume the whole context, after which the generation loop simply
+        // stopped and returned a mid-sentence fragment as a successful result.
+        guard initial.count < contextLength else {
             throw LlamaError.tokenization(Int32(initial.count))
         }
 
-        let outputBudget = max(1, min(maxTokens, max(1, contextLength - 1)))
+        let outputBudget = max(1, min(maxTokens, contextLength - initial.count - 1))
         let tokens = initial
         let batchSize = Int(batchCapacity)
 
         // Evaluate the prompt in chunks that fit the logical batch.
         var cursor = 0
         while cursor < tokens.count {
+            // Prompt evaluation is the longest single phase on a phone; without
+            // this a cancel only took effect after the whole prompt was decoded.
+            if isCancelled { throw LlamaError.cancelled }
             let take = min(batchSize, tokens.count - cursor)
             guard var batch = self.batch else { throw LlamaError.contextCreation }
             batch.n_tokens = Int32(take)

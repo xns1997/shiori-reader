@@ -14,6 +14,10 @@ final class ReaderViewModel {
     private(set) var isLoading = true
     private(set) var isChapterLoading = false
     private(set) var errorMessage: String?
+    /// Chapter a failed load was targeting. Retry must re-request *this* one:
+    /// reusing `currentChapterIndex` sent the retry to the chapter the user was
+    /// already reading, so the failed advance was silently discarded.
+    private(set) var failedChapterIndex: Int?
     private(set) var translationError: String?
     private(set) var translationIsStale = false
     private(set) var currentChapterIndex: Int
@@ -30,6 +34,10 @@ final class ReaderViewModel {
     var readingMode: ReadingMode
     var translationLanguage: TranslationLanguage
     var desiredInitialPage: Int = 0
+    /// Position the session was resumed from, used only when the layout produces
+    /// a different page count than the one recorded on disk.
+    private(set) var savedPageProgress: Double?
+    private(set) var savedPageCount: Int?
 
     private var progressTask: Task<Void, Never>?
     private var prefetchTask: Task<Void, Never>?
@@ -48,6 +56,8 @@ final class ReaderViewModel {
         self.readingMode = request.initialMode
         self.preferredMode = request.initialMode
         self.desiredInitialPage = request.pageIndex
+        self.savedPageProgress = request.pageProgress
+        self.savedPageCount = request.savedPageCount
         self.translationLanguage = request.targetLanguage
     }
 
@@ -142,7 +152,13 @@ final class ReaderViewModel {
     }
 
     var targetText: String {
-        let target = translation?.paragraphs.map(\.target).filter { !$0.isEmpty }.joined(separator: "\n") ?? ""
+        guard let translation else { return sourceText }
+        // Paragraphs the model never produced output for fall back to the source
+        // line. Dropping them (the old behaviour) made untranslated passages look
+        // continuous with the translation, so the reader could not tell.
+        let target = translation.paragraphs
+            .map { $0.target.isEmpty ? $0.source : $0.target }
+            .joined(separator: "\n")
         return target.isEmpty ? sourceText : target
     }
 
@@ -186,6 +202,11 @@ final class ReaderViewModel {
 
     func retry() async {
         errorMessage = nil
+        if let failed = failedChapterIndex, !toc.isEmpty {
+            failedChapterIndex = nil
+            await loadChapter(index: failed, initialPage: desiredInitialPage)
+            return
+        }
         if toc.isEmpty {
             started = false
             await start()
@@ -195,8 +216,11 @@ final class ReaderViewModel {
     }
 
     func loadChapter(index: Int, initialPage: Int, isInitial: Bool = false) async {
-        guard let entry = toc.first(where: { $0.index == index }) ?? toc.first else {
-            errorMessage = "章节不存在。"
+        guard let entry = toc.first(where: { $0.index == index }) else {
+            // Do not fall back to the first chapter: a stale index (the author
+            // renumbered or removed chapters) must be visible to the reader
+            // instead of silently teleporting them to the beginning.
+            errorMessage = toc.isEmpty ? "目录为空，请刷新后重试。" : "章节不存在，请刷新目录后重试。"
             return
         }
         guard !isChapterLoading || isInitial else { return }
@@ -221,6 +245,7 @@ final class ReaderViewModel {
             }
             isLoading = false
             isChapterLoading = false
+            failedChapterIndex = nil
             app.library.updateProgress(
                 code: novel.code,
                 chapterIndex: entry.index,
@@ -243,6 +268,7 @@ final class ReaderViewModel {
             Task { await refreshNextChapterTranslationState() }
         } catch {
             errorMessage = error.localizedDescription
+            failedChapterIndex = index
             isLoading = false
             isChapterLoading = false
         }
@@ -264,13 +290,14 @@ final class ReaderViewModel {
         await loadChapter(index: chapterIndex, initialPage: 0)
     }
 
-    func setPageCount(_ count: Int) {
+    /// Called after every re-pagination with the page the layout actually landed
+    /// on. The entry page (`desiredInitialPage`) must never be re-applied here:
+    /// doing so rewrote the saved position back to wherever the chapter was
+    /// opened whenever the font size changed, the device rotated, or a
+    /// translation arrived.
+    func setPageCount(_ count: Int, page: Int) {
         pageCount = max(0, count)
-        if desiredInitialPage == Int.max {
-            currentPage = max(0, count - 1)
-        } else {
-            currentPage = min(max(0, desiredInitialPage), max(0, count - 1))
-        }
+        currentPage = min(max(0, page), max(0, count - 1))
         persistProgress(page: currentPage, count: pageCount)
         maybePrefetchNextChapter(page: currentPage, count: pageCount)
     }
@@ -334,7 +361,9 @@ final class ReaderViewModel {
                 language: language,
                 glossary: result.glossarySnapshot
             )
-            if let added = result.autoGlossaryAdded, added > 0 {
+            if let incomplete = result.incompleteParagraphs, incomplete > 0 {
+                app.showToast("翻译完成 · \(incomplete) 段未译，可重译补齐", symbol: "exclamationmark.triangle.fill")
+            } else if let added = result.autoGlossaryAdded, added > 0 {
                 app.showToast("翻译完成，补充 \(added) 条私有术语", symbol: "character.book.closed.fill")
             } else {
                 app.showToast("本章翻译完成", symbol: "character.bubble.fill")

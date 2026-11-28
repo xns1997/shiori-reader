@@ -10,7 +10,17 @@ enum NarouError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .badURL: "无法构建请求。"
-        case .http(let code): "小説家になろう返回了 HTTP \(code)。请稍后重试。"
+        case .http(let code):
+            switch code {
+            case 404, 410:
+                "这部作品或这一话已不存在（HTTP \(code)）。它可能已被作者删除或设为非公开。"
+            case 403:
+                "小説家になろう拒绝了访问（HTTP 403）。可能需要在浏览器中完成验证后再试。"
+            case 429:
+                "访问过于频繁（HTTP 429）。请稍等几分钟再试。"
+            default:
+                "小説家になろう返回了 HTTP \(code)。请稍后重试。"
+            }
         case .server(let message): "服务暂时不可用：\(message)"
         case .decoding(let message): "数据格式无法识别：\(message)"
         case .empty: "没有找到作品。"
@@ -231,6 +241,10 @@ actor NarouAPIClient {
                 if !entries.isEmpty { return entries }
             } catch {
                 lastError = error
+                // Each candidate costs a full request timeout (twice, because
+                // `get` retries). Walking all five while offline meant several
+                // minutes of spinner for a guaranteed failure.
+                if !isRecoverableCandidateError(error) { throw error }
             }
         }
         throw lastError ?? NarouError.empty
@@ -279,6 +293,19 @@ actor NarouAPIClient {
         } catch {
             throw NarouError.decoding(error.localizedDescription)
         }
+    }
+
+    /// Whether trying an earlier date for a ranking could plausibly succeed.
+    /// Connectivity and hard HTTP failures repeat for every candidate.
+    private func isRecoverableCandidateError(_ error: Error) -> Bool {
+        if let narouError = error as? NarouError {
+            switch narouError {
+            case .empty, .decoding: return true
+            case .http(let code): return code == 404 || code == 429 || (500...599).contains(code)
+            case .badURL, .server: return false
+            }
+        }
+        return false
     }
 
     private func isRetryable(_ error: Error) -> Bool {
@@ -371,7 +398,10 @@ actor NarouAPIClient {
     }
 
     private func normalizedText(_ text: String) -> String {
-        text
+        // The API returns HTML-escaped text (`&amp;`, `&quot;`), while the HTML
+        // parser decodes entities. Without this the same work showed `&amp;` in
+        // search/rankings and the real character on its chapter page.
+        SyosetuParser.decodeEntities(text)
             .replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "｜", with: "|")
             .trimmingCharacters(in: .whitespacesAndNewlines)

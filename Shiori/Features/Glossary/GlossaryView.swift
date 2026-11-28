@@ -249,7 +249,11 @@ struct GlossaryView: View {
     }
 
     private var termsList: some View {
-        VStack(alignment: .leading, spacing: 20) {
+        // Computed once per body, not once per row: evaluating this inside the
+        // `ForEach` re-read, re-sorted and re-grouped every term for every row,
+        // which made typing in the search box quadratic.
+        let duplicates = duplicatedSources
+        return VStack(alignment: .leading, spacing: 20) {
             ForEach(Array(termGroups.enumerated()), id: \.offset) { _, group in
                 VStack(alignment: .leading, spacing: 9) {
                     HStack(alignment: .firstTextBaseline, spacing: 7) {
@@ -266,7 +270,7 @@ struct GlossaryView: View {
                         ForEach(Array(group.terms.enumerated()), id: \.element.id) { index, term in
                             GlossaryRow(
                                 term: term,
-                                isDuplicate: duplicatedSources.contains(term.source.lowercased()),
+                                isDuplicate: duplicates.contains(term.source.lowercased()),
                                 onToggle: { app.glossary.toggle(term.id) },
                                 onEdit: { editingTerm = term },
                                 onDelete: { pendingDelete = term }
@@ -456,6 +460,14 @@ struct GlossaryTermEditor: View {
         }
     }
 
+    /// Private glossaries are deduplicated on save (the existing entry wins on a
+    /// tie), so "保存后会并存" was a promise the store did not keep.
+    private var duplicateNotice: String {
+        draft.novelCode == nil
+            ? "已有同名术语，保存后会并存"
+            : "已有同名术语，保存后会合并并保留原有译名"
+    }
+
     private var isDirty: Bool {
         draft.source != original.source
             || draft.target != original.target
@@ -594,7 +606,7 @@ struct GlossaryTermEditor: View {
             }
 
             if hasDuplicateSource {
-                Label("已有同名术语，保存后会并存", systemImage: "exclamationmark.triangle")
+                Label(duplicateNotice, systemImage: "exclamationmark.triangle")
                     .font(.system(size: 11.5, weight: .medium))
                     .foregroundStyle(Palette.gold)
             }
@@ -784,8 +796,13 @@ struct AutoGlossarySheet: View {
     @State private var useModel = true
     @State private var extractionTask: Task<Void, Never>?
 
+    /// The generated terms are written into the book's private glossary and then
+    /// enforced on its translations, so they must be produced in that book's
+    /// target language. This used to read a key that nothing ever wrote, which
+    /// always meant 简体中文 — poisoning English/繁體 books with Chinese terms.
     private var targetLanguage: TranslationLanguage {
-        TranslationLanguage(rawValue: UserDefaults.standard.string(forKey: "translation.language") ?? "") ?? .simplifiedChinese
+        guard let novel else { return .simplifiedChinese }
+        return app.bookTranslationSettings.language(for: novel.code)
     }
 
     var body: some View {

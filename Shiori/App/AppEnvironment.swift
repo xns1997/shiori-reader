@@ -63,14 +63,19 @@ final class AppEnvironment {
         let shelf = library.addIfNeeded(novel)
         let chapter = chapterIndex ?? max(1, shelf.lastChapterIndex)
         let page = chapterIndex == nil ? max(0, shelf.lastPageIndex) : pageIndex
+        // Only a resume carries a fractional position; an explicit chapter jump
+        // starts where the caller asked.
+        let progress = chapterIndex == nil ? shelf.chapterProgress : nil
+        let savedCount = chapterIndex == nil ? shelf.lastPageCount : nil
         readerRequest = ReaderRequest(
             novel: shelf.novel,
             chapterIndex: chapter,
             pageIndex: page,
+            pageProgress: progress,
+            savedPageCount: savedCount,
             initialMode: mode,
             targetLanguage: targetLanguage
-                ?? bookTranslationSettings.language(for: novel.code),
-            beganFromShelf: true
+                ?? bookTranslationSettings.language(for: novel.code)
         )
     }
 
@@ -116,6 +121,14 @@ final class AppEnvironment {
         } catch {
             // A title is metadata, not reading content; keep the failure quiet.
         }
+    }
+
+    /// Removes a work from the shelf *and* drops its per-book preferences.
+    /// Only Data Management used to prune `bookTranslationSettings`, so a work
+    /// removed anywhere else silently inherited its old language when re-added.
+    func removeFromShelf(code: String) {
+        library.remove(code: code)
+        bookTranslationSettings.remove(for: code)
     }
 
     func addToShelf(_ novel: Novel, status: ReadingStatus = .planned) {

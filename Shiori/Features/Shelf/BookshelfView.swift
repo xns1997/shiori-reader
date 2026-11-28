@@ -97,7 +97,7 @@ struct BookshelfView: View {
         ) {
             Button("移出书架", role: .destructive) {
                 if let book = pendingRemoval {
-                    app.library.remove(code: book.novel.code)
+                    app.removeFromShelf(code: book.novel.code)
                     app.showToast("已从书架移除", symbol: "books.vertical")
                 }
                 pendingRemoval = nil
@@ -227,23 +227,33 @@ struct BookshelfView: View {
     }
 
     private var emptyState: some View {
-        EmptyStateView(
-            symbol: localQuery.isEmpty ? "books.vertical" : "magnifyingglass",
-            title: localQuery.isEmpty ? "书架还是空的" : "没有匹配的书",
-            message: localQuery.isEmpty
-                ? "在搜索或首页找到喜欢的作品，加入书架后，阅读进度会一直留在这里。"
-                : "换一个关键词，或看看其他阅读状态。"
+        // `books` is already filtered. Without this split, a status filter that
+        // hides everything claimed the whole shelf was empty and offered "去搜索"
+        // instead of a way back to the full list.
+        let isSearching = !localQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let isFiltering = filter != nil
+        return EmptyStateView(
+            symbol: isSearching ? "magnifyingglass" : (isFiltering ? "line.3.horizontal.decrease.circle" : "books.vertical"),
+            title: isSearching ? "没有匹配的书" : (isFiltering ? "这一栏还是空的" : "书架还是空的"),
+            message: isSearching
+                ? "换一个关键词，或看看其他阅读状态。"
+                : (isFiltering
+                    ? "「\(filter?.label ?? "")」里还没有书，切换到全部看看。"
+                    : "在搜索或首页找到喜欢的作品，加入书架后，阅读进度会一直留在这里。")
         ) {
-            if localQuery.isEmpty {
+            if isSearching {
+                Button("清除搜索") { localQuery = "" }
+                    .buttonStyle(SecondaryButtonStyle())
+            } else if isFiltering {
+                Button("显示全部") { filter = nil }
+                    .buttonStyle(SecondaryButtonStyle())
+            } else {
                 Button {
                     app.openSearch()
                 } label: {
                     Label("去搜索作品", systemImage: "magnifyingglass")
                 }
                 .buttonStyle(PrimaryButtonStyle())
-            } else {
-                Button("清除搜索") { localQuery = "" }
-                    .buttonStyle(SecondaryButtonStyle())
             }
         }
         .padding(.top, 40)

@@ -40,6 +40,9 @@ struct RankingsView: View {
     @State private var cache: [RankingPeriod: [RankingEntry]] = [:]
     @State private var isLoading = true
     @State private var errorMessage: String?
+    /// Identity of the newest request, so a superseded one cannot overwrite the
+    /// state of the period the user is actually looking at.
+    @State private var loadToken = UUID()
     @State private var isWide = false
 
     private var filteredEntries: [RankingEntry] {
@@ -234,8 +237,13 @@ struct RankingsView: View {
     }
 
     private func load(force: Bool = false) async {
-        if !force, let cached = cache[period], !cached.isEmpty {
+        let requestedPeriod = period
+        let token = UUID()
+        loadToken = token
+
+        if !force, let cached = cache[requestedPeriod], !cached.isEmpty {
             entries = cached
+            errorMessage = nil
             isLoading = false
             return
         }
@@ -243,7 +251,7 @@ struct RankingsView: View {
         errorMessage = nil
         do {
             let result: [(novel: Novel, rank: Int, point: Int)]
-            switch period {
+            switch requestedPeriod {
             case .daily:
                 result = try await app.api.dailyRanking()
             case .weekly:
@@ -251,19 +259,27 @@ struct RankingsView: View {
             case .monthly:
                 result = try await app.api.monthlyRanking()
             }
+            // A superseded request must not write anything: re-reading `period`
+            // after the await used to cache daily rows under the weekly key and
+            // clear the new period's error message.
+            guard loadToken == token, requestedPeriod == period, !Task.isCancelled else { return }
             let mapped = result.prefix(rowsLimit).map {
                 RankingEntry(novel: $0.novel, rank: $0.rank, point: $0.point)
             }
             entries = Array(mapped)
-            cache[period] = entries
+            cache[requestedPeriod] = entries
+            errorMessage = nil
         } catch {
+            guard loadToken == token, requestedPeriod == period else { return }
             if error.isAppCancellation {
                 errorMessage = nil
             } else {
                 errorMessage = error.localizedDescription
             }
         }
-        isLoading = false
+        if loadToken == token, requestedPeriod == period {
+            isLoading = false
+        }
     }
 }
 

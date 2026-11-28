@@ -41,6 +41,9 @@ final class TranslationCoordinator {
     private(set) var progress: Double = 0
     private(set) var progressText: String = ""
     private(set) var activityIsPrefetch = false
+    /// True when the most recent failure came from speculative background work
+    /// (a prefetch or a title), so the reader does not raise a red banner for it.
+    private(set) var lastFailureWasBackground = false
     var lastError: String?
 
     /// A speculative prefetch always yields to a user-initiated translation;
@@ -51,6 +54,10 @@ final class TranslationCoordinator {
     private let modelStore: ModelStore
     private var cancelled = false
     private var generationSerial = 0
+    /// True while an agent run is unwinding. `activity` alone is not enough:
+    /// `cancel()` keeps the UI honest about cancellation, but a second submission
+    /// must still be rejected until the first run has actually returned.
+    private var agentRunInProgress = false
 
     private static var defaultContextLength: Int {
         DeviceAssessment.current().recommendedContextLength
@@ -74,8 +81,22 @@ final class TranslationCoordinator {
         cancelled = true
         generationSerial += 1
         Task { await backend.cancelGeneration() }
-        activity = .idle
-        progressText = "已取消"
+        // Never report `idle` while the engine is still unwinding. The progress
+        // pill and its cancel control are the only feedback that work is
+        // happening; clearing the state early made the next action queue behind
+        // the cancelled run with nothing on screen.
+        if activity.isBusy {
+            progressText = "正在取消…"
+        }
+        // Safety net for a cancellation that lands before the job installs its
+        // own cleanup: never leave the UI permanently busy.
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(5))
+            guard let self else { return }
+            if self.activity.isBusy, !self.agentRunInProgress {
+                self.activity = .idle
+            }
+        }
     }
 
     func unload() {
@@ -200,6 +221,7 @@ final class TranslationCoordinator {
                 throw TranslationError.cancelled
             }
             activity = .failed(error.localizedDescription)
+            lastFailureWasBackground = activityIsPrefetch
             lastError = error.localizedDescription
             throw error
         }
@@ -208,6 +230,14 @@ final class TranslationCoordinator {
     /// How many source units can safely be shown as context. This is derived
     /// from the configured llama context window (tokens) and leaves room for
     /// the current unit, instructions, glossary, and the output token budget.
+    /// Progress label for a finished chapter. Never claims an unqualified
+    /// "完成" when the model left paragraphs untranslated.
+    private func completionText(addedTerms: Int, incomplete: Int) -> String {
+        var text = incomplete > 0 ? "完成 · \(incomplete) 段未译" : "翻译完成"
+        if addedTerms > 0 { text += " · 补充 \(addedTerms) 条私有术语" }
+        return text
+    }
+
     private var contextUnitLimit: Int {
         max(2, min(10, contextLength / 2_000))
     }
@@ -261,27 +291,42 @@ final class TranslationCoordinator {
                                 glossary: [String: String],
                                 novel: Novel,
                                 precedingContext: String = "") async throws -> [String] {
-        // First attempt carries the few-shot example (it stabilizes the
-        // segment markers); if the model parrots the example instead of
-        // translating, parseSegmented rejects the output and we retry with
-        // the example removed from the prompt.
-        for includeExample in [true, false] {
+        // Attempt 1 carries the few-shot example (it stabilizes the segment
+        // markers). If the model parrots the example or the parse fails, attempt 2
+        // drops it. Attempt 3 also drops the preceding context, which is the
+        // biggest prompt contributor: a prompt that did not fit the window used to
+        // fail the whole chapter with a tokenization error.
+        for attempt in 0..<3 {
+            try ensureAgentActive(generationSerial)
             let prompt = TranslationPlanner.translationPrompt(
                 pieces: chunk.pieces,
                 language: language,
                 glossary: glossary,
                 novelTitle: novel.title,
                 genre: novel.genreLabel,
-                precedingContext: precedingContext,
-                includeExample: includeExample
+                precedingContext: attempt < 2 ? precedingContext : "",
+                includeExample: attempt == 0
             )
-            let output = try await backend.generate(prompt: prompt, maxTokens: 1600)
-            if let segments = TranslationPlanner.parseSegmented(
-                output,
-                expectedCount: chunk.pieces.count,
-                language: language
-            ) {
-                return segments
+            do {
+                let output = try await backend.generate(prompt: prompt, maxTokens: 1600)
+                if let segments = TranslationPlanner.parseSegmented(
+                    output,
+                    expectedCount: chunk.pieces.count,
+                    language: language
+                ) {
+                    return segments
+                }
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch let error as TranslationError {
+                throw error
+            } catch {
+                // A single generator failure must not abort the chapter: the next
+                // attempt uses a smaller prompt and the caller still has its
+                // one-piece-at-a-time retry as a last resort.
+                if Task.isCancelled || error.isEngineCancellation {
+                    throw TranslationError.cancelled
+                }
             }
         }
         return []
@@ -314,6 +359,11 @@ final class TranslationCoordinator {
                                    modelName: String,
                                    isPrefetch: Bool = false) async throws -> ChapterTranslation {
         guard modelStore.model != nil else { throw TranslationError.noModel }
+        // Two concurrent runs share `cancelled`, `activity` and `progress`; the
+        // second one used to clobber the first one's progress and cancel state.
+        guard !agentRunInProgress else { throw TranslationError.cancelled }
+        agentRunInProgress = true
+        defer { agentRunInProgress = false }
         activityIsPrefetch = isPrefetch
         defer { activityIsPrefetch = false }
         let serial = generationSerial
@@ -580,7 +630,9 @@ final class TranslationCoordinator {
                 }
                 let merged = glossaryStore.mergeAgentTerms(suggestions, novelCode: novel.code)
                 addedTerms = merged.added + merged.updated
-                if addedTerms > 0 { glossaryStore.saveNow() }
+                if addedTerms > 0 {
+                    glossaryStore.saveNow(changedPrivateCode: glossaryStore.privateKey(for: novel.code))
+                }
             }
 
             let glossary = glossaryStore.glossaryMap(for: novel.code)
@@ -705,7 +757,16 @@ final class TranslationCoordinator {
                         let cleaned = TranslationPlanner.enforceGlossary(normalized, glossary: promptGlossary)
                             .trimmingCharacters(in: .whitespacesAndNewlines)
                         guard !cleaned.isEmpty else { continue }
-                        translatedByParagraph[untranslated[piece.paragraphIndex]] = cleaned
+                        // Append, like the main loop does: a paragraph longer than
+                        // twice the page budget is split into several pieces that
+                        // all share one paragraph index, and overwriting kept only
+                        // the last piece's translation.
+                        let key = untranslated[piece.paragraphIndex]
+                        if let existing = translatedByParagraph[key], !existing.isEmpty {
+                            translatedByParagraph[key] = existing + cleaned
+                        } else {
+                            translatedByParagraph[key] = cleaned
+                        }
                     }
                 }
             }
@@ -722,6 +783,7 @@ final class TranslationCoordinator {
             guard translatedParagraphs.contains(where: { !$0.target.isEmpty }) else {
                 throw TranslationError.invalidResponse
             }
+            let incomplete = translatedParagraphs.reduce(0) { $0 + ($1.target.isEmpty ? 1 : 0) }
 
             var result = ChapterTranslation(
                 novelCode: chapter.novelCode,
@@ -739,11 +801,10 @@ final class TranslationCoordinator {
             result.pageCharacterBudget = pageBudget
             result.agentVersion = TranslationPlanner.currentAgentVersion
             result.autoGlossaryAdded = addedTerms
+            result.incompleteParagraphs = incomplete
             activity = .finished
             progress = 1
-            progressText = addedTerms > 0
-                ? "翻译完成 · 补充 \(addedTerms) 条私有术语"
-                : "翻译完成"
+            progressText = completionText(addedTerms: addedTerms, incomplete: incomplete)
             return result
         } catch is CancellationError {
             activity = .idle

@@ -125,7 +125,7 @@ struct LibraryManagementView: View {
         ), titleVisibility: .visible) {
             Button("移出书架", role: .destructive) {
                 if let book = pendingRemoval {
-                    app.library.remove(code: book.novel.code)
+                    app.removeFromShelf(code: book.novel.code)
                     app.showToast("已移出书架", symbol: "books.vertical")
                 }
                 pendingRemoval = nil
@@ -364,15 +364,27 @@ struct LibraryManagementView: View {
     }
 
     private func refreshStats() async {
+        // `task(id:)` cancels the previous round, but a cancelled coroutine keeps
+        // awaiting; without these checks it would still write counts and clear
+        // the spinner for a round it no longer owns.
+        let token = statsRefreshID
         isLoadingStats = true
         var newCache: [String: Int] = [:]
         var newTranslations: [String: Int] = [:]
         for book in app.library.books {
+            if Task.isCancelled || statsRefreshID != token { return }
             newCache[book.novel.code] = await app.chapterCache.count(code: book.novel.code)
-            newTranslations[book.novel.code] = await app.translationStore.count(code: book.novel.code)
+            // Count the book's current language, like the batch screen does.
+            // Counting every `{index}-{language}.json` showed roughly double the
+            // real number once a book had been translated in two languages.
+            let language = app.bookTranslationSettings.language(for: book.novel.code)
+            newTranslations[book.novel.code] = await app.translationStore
+                .indexes(code: book.novel.code, language: language)
+                .count
         }
         let chapterSize = await app.chapterCache.totalSize()
         let translationSize = await app.translationStore.totalSize()
+        guard statsRefreshID == token, !Task.isCancelled else { return }
         cacheCounts = newCache
         translationCounts = newTranslations
         chapterCacheSize = chapterSize

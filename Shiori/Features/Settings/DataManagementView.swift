@@ -527,13 +527,26 @@ struct DataManagementView: View {
         do {
             switch deletion {
             case .book(let book):
-                try await app.translationStore.removeBook(code: book.code)
-                try await app.chapterCache.removeBook(code: book.code)
-                try await app.chapterCache.removeTOC(code: book.code)
-                try app.glossary.removePrivateGlossary(code: book.code)
-                app.bookTranslationSettings.remove(for: book.code)
-                app.library.remove(code: book.code)
-                app.showToast("已删除《\(book.title)》的本地数据", symbol: "trash")
+                // Best effort, then drop the shelf entry either way. The old code
+                // aborted on the first failure, leaving a book on the shelf whose
+                // chapters and translations had already been deleted.
+                var failure: Error?
+                func attempt(_ work: () async throws -> Void) async {
+                    do { try await work() } catch { failure = failure ?? error }
+                }
+                await attempt { try await app.translationStore.removeBook(code: book.code) }
+                await attempt { try await app.chapterCache.removeBook(code: book.code) }
+                await attempt { try await app.chapterCache.removeTOC(code: book.code) }
+                await attempt { try app.glossary.removePrivateGlossary(code: book.code) }
+                app.removeFromShelf(code: book.code)
+                if let failure {
+                    AppErrorReporter.shared.report(
+                        failure,
+                        context: "《\(book.title)》部分本地数据未能删除"
+                    )
+                } else {
+                    app.showToast("已删除《\(book.title)》的本地数据", symbol: "trash")
+                }
             case .bookTranslations(let book):
                 try await app.translationStore.removeBook(code: book.code)
                 app.showToast("已删除《\(book.title)》的译文", symbol: "character.bubble")

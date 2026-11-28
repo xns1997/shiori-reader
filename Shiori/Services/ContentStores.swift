@@ -124,11 +124,16 @@ actor ChapterCache {
 
     func removeAll() throws {
         let contents = try fileManager.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
+        // Best effort: aborting on the first failure left an arbitrary subset
+        // deleted while the pin map still pointed at the removed chapters.
+        var firstFailure: Error?
         for item in contents {
-            try fileManager.removeItem(at: item)
+            do { try fileManager.removeItem(at: item) }
+            catch { firstFailure = firstFailure ?? error }
         }
         pinned = [:]
         savePins()
+        if let firstFailure { throw firstFailure }
     }
 
     /// Marks chapters from an explicit full-book download as offline content.
@@ -166,11 +171,12 @@ actor ChapterCache {
         JSONFile.directorySize(directory(for: code))
     }
 
-    /// Keeps automatically cached chapters under the shared automatic limit.
+    /// Keeps automatically cached chapters under the automatic limit.
     /// Pinned chapters are skipped entirely.
     func trimAutomaticCache(limitBytes: Int64? = nil) {
-        let limit = limitBytes ?? CachePolicy.limitBytes
+        let limit = limitBytes ?? CachePolicy.perStoreLimitBytes
         guard limit > 0 else { return }
+        trimTOCDirectory()
         guard let enumerator = fileManager.enumerator(
             at: root,
             includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey, .isRegularFileKey],
@@ -207,6 +213,38 @@ actor ChapterCache {
                 total -= entry.size
             } catch {
                 // Keep the accounting accurate if the system refuses deletion.
+                continue
+            }
+        }
+    }
+
+    /// The TOC cache lives outside the chapter tree and used to grow without any
+    /// bound at all. Keep it small: a TOC is cheap to re-fetch but several hundred
+    /// of them still add up on a phone.
+    private func trimTOCDirectory() {
+        let directory = AppFiles.toc
+        guard let contents = try? fileManager.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        ) else { return }
+
+        var entries: [(url: URL, size: Int64, date: Date)] = []
+        for url in contents where url.pathExtension == "json" {
+            guard let values = try? url.resourceValues(
+                forKeys: [.fileSizeKey, .contentModificationDateKey]
+            ) else { continue }
+            entries.append((url, Int64(values.fileSize ?? 0), values.contentModificationDate ?? .distantPast))
+        }
+        var total = entries.reduce(Int64(0)) { $0 + $1.size }
+        let cap: Int64 = 16 * 1024 * 1024
+        guard total > cap else { return }
+        for entry in entries.sorted(by: { $0.date < $1.date }) {
+            guard total > cap * 8 / 10 else { break }
+            do {
+                try fileManager.removeItem(at: entry.url)
+                total -= entry.size
+            } catch {
                 continue
             }
         }
@@ -409,9 +447,12 @@ actor TranslationStore {
 
     func removeAll() throws {
         let contents = try fileManager.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
+        var firstFailure: Error?
         for item in contents {
-            try fileManager.removeItem(at: item)
+            do { try fileManager.removeItem(at: item) }
+            catch { firstFailure = firstFailure ?? error }
         }
+        if let firstFailure { throw firstFailure }
     }
 
     func remove(code: String, index: Int) throws {
@@ -480,7 +521,7 @@ actor TranslationStore {
     /// Cached translations are automatic: keep the most recently used files
     /// under the shared automatic limit. Translation entries are never pinned.
     func trimAutomaticCache(limitBytes: Int64? = nil) {
-        let limit = limitBytes ?? CachePolicy.limitBytes
+        let limit = limitBytes ?? CachePolicy.perStoreLimitBytes
         guard limit > 0 else { return }
         guard let enumerator = fileManager.enumerator(
             at: root,

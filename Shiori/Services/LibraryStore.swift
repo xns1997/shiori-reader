@@ -6,6 +6,10 @@ import Observation
 final class LibraryStore {
     private(set) var books: [ShelfBook] = []
     private var saveTask: Task<Void, Never>?
+    /// Set when the on-disk library could not be read and no safe backup could
+    /// be made. Writing in that state would overwrite the only copy with an
+    /// empty shelf, so saving is refused until a reload succeeds.
+    private var saveBlocked = false
     private let url: URL
 
     struct LibraryFile: Codable {
@@ -20,12 +24,56 @@ final class LibraryStore {
                 books = file.books
             }
         } catch {
-            JSONFile.quarantine(url)
+            handleLoadFailure(error)
+        }
+    }
+
+    /// Re-reads the library from disk. Used by the retry offered when the first
+    /// read failed, and it is the only thing that clears `saveBlocked`.
+    func reloadFromDisk() {
+        do {
+            if let file = try JSONFile.loadChecked(LibraryFile.self, from: url) {
+                books = file.books
+            }
+            saveBlocked = false
+        } catch {
+            handleLoadFailure(error)
+        }
+    }
+
+    private func handleLoadFailure(_ error: Error) {
+        var isDecodeFailure = false
+        if let fileError = error as? JSONFileError, case .decodeFailed = fileError {
+            isDecodeFailure = true
+        }
+
+        guard isDecodeFailure else {
+            // A transient read failure (locked device, I/O error) is not
+            // corruption. Keep the file, keep the shelf empty, and stop saving.
+            saveBlocked = true
             AppErrorReporter.shared.report(
                 error,
-                context: "书架读取失败，已将损坏文件移开"
+                context: "书架读取失败，已暂停保存以免覆盖原有数据",
+                retry: { [weak self] in self?.reloadFromDisk() }
             )
+            return
         }
+
+        guard let backup = JSONFile.quarantine(url) else {
+            // The damaged file is still in place; writing would destroy it.
+            saveBlocked = true
+            AppErrorReporter.shared.report(
+                error,
+                context: "书架文件损坏且无法备份，已暂停保存以免覆盖",
+                retry: { [weak self] in self?.reloadFromDisk() }
+            )
+            return
+        }
+
+        AppErrorReporter.shared.report(
+            error,
+            context: "书架文件损坏，已备份为 \(backup.lastPathComponent)"
+        )
     }
 
     var count: Int { books.count }
@@ -206,6 +254,7 @@ final class LibraryStore {
     }
 
     func saveNow() {
+        guard !saveBlocked else { return }
         let file = LibraryFile(version: 1, books: books)
         do {
             try JSONFile.save(file, to: url)

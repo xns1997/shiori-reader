@@ -52,17 +52,28 @@ struct AnimeNovelsView: View {
                         .font(Typo.display(31))
                         .foregroundStyle(Palette.ink)
                         .tracking(-0.4)
-                    Spacer()
+                    Spacer(minLength: 8)
                     if totalCount > 0 {
                         Text("\(totalCount.formatted()) 部")
                             .font(.system(size: 11.5, weight: .medium, design: .rounded))
                             .foregroundStyle(Palette.inkSecondary)
                     }
-                    yearMenu
                 }
                 Text("来自官方网站 · 按动画季度分组")
                     .font(.system(size: 11.5, weight: .medium))
                     .foregroundStyle(Palette.inkTertiary)
+            }
+            // The year picker is the only way to reach other years, so it must
+            // live outside the page-header branch: on iPhone this screen is only
+            // ever reached through a push that hides the header.
+            HStack(alignment: .center, spacing: 10) {
+                if !showsPageHeader, totalCount > 0 {
+                    Text("\(totalCount.formatted()) 部")
+                        .font(.system(size: 11.5, weight: .medium, design: .rounded))
+                        .foregroundStyle(Palette.inkSecondary)
+                }
+                Spacer(minLength: 8)
+                yearMenu
             }
             PageRule()
         }
@@ -236,7 +247,13 @@ struct AnimeNovelsView: View {
 
         do {
             let page = try await app.web.animeCatalog(year: requestedYear)
-            guard loadToken == token, !Task.isCancelled else { return }
+            guard loadToken == token else { return }
+            guard !Task.isCancelled else {
+                // The token still matches, so no newer load owns the spinner;
+                // leaving `isLoading` set made it spin forever under the list.
+                isLoading = false
+                return
+            }
             entries = page.entries
             years = page.years
             selectedYear = page.year

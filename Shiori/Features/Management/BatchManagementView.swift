@@ -475,9 +475,10 @@ struct BatchManagementView: View {
 
     private func toggleSelectAll() {
         if allFilteredSelected {
-            for book in filteredBooks {
-                selection.remove(book.id)
-            }
+            // Clear everything, not just the filtered rows: selections hidden by
+            // a filter still counted in "已选 N 本" and were still hit by the
+            // destructive actions behind the dialogs.
+            selection.removeAll()
         } else {
             for book in filteredBooks {
                 selection.insert(book.id)
@@ -551,7 +552,7 @@ struct BatchManagementView: View {
         let books = selectedBooks
         guard !books.isEmpty else { return }
         for book in books {
-            app.library.remove(code: book.novel.code)
+            app.removeFromShelf(code: book.novel.code)
         }
         selection.removeAll()
         operations.announce(.init(

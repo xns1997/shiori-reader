@@ -12,6 +12,7 @@ struct NovelDetailView: View {
     @State private var synopsisExpanded = false
     @State private var expandedGroups: Set<String> = []
     @State private var tocQuery = ""
+    @State private var loadToken = UUID()
     @State private var cachedIndexes: Set<Int> = []
     @State private var translatedChapterTitles: [Int: String] = [:]
     @State private var downloadProgress: (completed: Int, total: Int)?
@@ -137,7 +138,7 @@ struct NovelDetailView: View {
         }
         .confirmationDialog("移出书架？", isPresented: $showRemoveConfirmation, titleVisibility: .visible) {
             Button("移出书架", role: .destructive) {
-                app.library.remove(code: currentNovel.code)
+                app.removeFromShelf(code: currentNovel.code)
                 app.showToast("已从书架移除", symbol: "books.vertical")
             }
             Button("取消", role: .cancel) { }
@@ -154,6 +155,11 @@ struct NovelDetailView: View {
         }
         .onAppear {
             Task { await refreshTitleTranslations() }
+            // Reading caches chapters; coming back from the reader must update the
+            // "缓存 N / M 话" subtitle and the per-row download icons.
+            Task {
+                cachedIndexes = Set(await app.chapterCache.cachedIndexes(code: currentNovel.code))
+            }
         }
         .onDisappear {
             downloadTask?.cancel()
@@ -743,7 +749,10 @@ struct NovelDetailView: View {
             }
             .buttonStyle(.plain)
 
-            if expandedGroups.contains(group.title) {
+            // While searching, always show the matching rows: filtering already
+            // narrowed every group to its hits, so keeping the collapse state
+            // made a successful search look like it found nothing.
+            if isTOCSearching || expandedGroups.contains(group.title) {
                 ForEach(group.chapters) { chapter in
                     chapterRow(chapter, group: group)
                     Hairline().padding(.leading, 44)
@@ -799,6 +808,10 @@ struct NovelDetailView: View {
             .padding(.trailing, 14)
         }
         .padding(.leading, 8)
+    }
+
+    private var isTOCSearching: Bool {
+        !tocQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     private func filteredGroups(_ detail: NovelDetail) -> [ChapterGroup] {
@@ -868,19 +881,28 @@ struct NovelDetailView: View {
         let code = currentNovel.code
         let language = app.bookTranslationSettings.language(for: code)
         let titles = await app.translationStore.translatedTitles(code: code, language: language)
-        guard currentNovel.code == code else { return }
+        // Also guard the language: a slower response for the previous language
+        // used to win and leave the TOC showing 简体 titles for a 繁體 book.
+        guard currentNovel.code == code,
+              language == app.bookTranslationSettings.language(for: code) else { return }
         translatedChapterTitles = titles
     }
 
     private func load(refresh: Bool = false) async {
+        let token = UUID()
+        loadToken = token
         isLoading = true
         errorMessage = nil
         do {
             let loaded = try await app.repository.detail(for: novel, refresh: refresh)
+            // The initial load, the ⋯ menu refresh and the retry card can all be
+            // in flight at once; without this the older response could win.
+            guard loadToken == token else { return }
             detail = loaded
             app.library.updateNovel(loaded.novel)
             cachedIndexes = Set(await app.chapterCache.cachedIndexes(code: loaded.novel.code))
             await refreshTitleTranslations()
+            guard loadToken == token else { return }
             if expandedGroups.isEmpty {
                 let currentGroup = loaded.chapter(at: currentChapterIndex)?.group
                     ?? loaded.groups.first?.title
@@ -889,6 +911,7 @@ struct NovelDetailView: View {
             }
             isLoading = false
         } catch {
+            guard loadToken == token else { return }
             if error.isAppCancellation {
                 errorMessage = nil
             } else {
@@ -936,6 +959,12 @@ struct NovelDetailView: View {
                 }
             } else {
                 cachedIndexes = cached
+                // A cancelled download used to vanish without a word, so the user
+                // could not tell whether 12 or 120 chapters were saved.
+                app.showToast(
+                    "已取消下载 · 已保存 \(cached.count) 话",
+                    symbol: "xmark.circle"
+                )
             }
             await app.chapterCache.endBulkCaching()
             if failures > 0, !Task.isCancelled {

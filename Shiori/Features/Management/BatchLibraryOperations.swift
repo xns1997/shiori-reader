@@ -65,6 +65,11 @@ final class BatchLibraryOperations {
     /// Incremented when a run finishes so the sheet can refresh local counts.
     private(set) var finishedRuns = 0
 
+    /// Abort a batch run after this many consecutive per-chapter failures.
+    /// Without it, an offline device repeats the full request timeout for every
+    /// chapter while the sheet cannot be closed.
+    static let maxConsecutiveFailures = 5
+
     private var task: Task<Void, Never>?
     private var completedSteps = 0
     private var expectedSteps = 1
@@ -107,6 +112,8 @@ final class BatchLibraryOperations {
         var failedBooks: [String] = []
         var firstFailure: String?
         var cancelled = false
+        var abortedByFailures = false
+        var consecutiveFailures = 0
 
         for book in books {
             if Task.isCancelled {
@@ -138,14 +145,23 @@ final class BatchLibraryOperations {
                             bookCached += 1
                             cachedChapters += 1
                             newChapters += 1
+                            consecutiveFailures = 0
                         } catch {
                             if error.isAppCancellation {
                                 cancelled = true
                                 break
                             }
                             failures += 1
+                            consecutiveFailures += 1
                             if firstFailure == nil {
                                 firstFailure = error.localizedDescription
+                            }
+                            // A systematic failure (offline, 403, 429) repeats the
+                            // full request timeout for every chapter. Without a
+                            // breaker this sheet stays blocked for hours.
+                            if consecutiveFailures >= Self.maxConsecutiveFailures {
+                                abortedByFailures = true
+                                break
                             }
                         }
                     }
@@ -153,12 +169,17 @@ final class BatchLibraryOperations {
                     detail = "第 \(offset + 1) / \(toc.count) 话 · 已缓存 \(bookCached) 话"
                 }
 
-                // Pin even a partial result; the next run resumes from here.
-                let cached = Set(await app.chapterCache.cachedIndexes(code: book.novel.code))
-                await app.chapterCache.pin(
-                    code: book.novel.code,
-                    indexes: cached.intersection(Set(toc.map(\.index)))
-                )
+                // Only protect chapters the user actually asked to keep. A
+                // cancelled or aborted run used to pin everything downloaded so
+                // far, contradicting the confirmation copy ("完成后固定保留")
+                // and costing storage with no unpin control.
+                if !cancelled, !abortedByFailures {
+                    let cached = Set(await app.chapterCache.cachedIndexes(code: book.novel.code))
+                    await app.chapterCache.pin(
+                        code: book.novel.code,
+                        indexes: cached.intersection(Set(toc.map(\.index)))
+                    )
+                }
             } catch {
                 if error.isAppCancellation || Task.isCancelled {
                     cancelled = true
@@ -170,13 +191,25 @@ final class BatchLibraryOperations {
                     advanceProgress(by: max(1, book.novel.chapterCount))
                 }
             }
-            if cancelled { break }
+            if cancelled || abortedByFailures { break }
         }
 
         if !Task.isCancelled {
             await app.chapterCache.trimAutomaticCache()
         }
         await app.chapterCache.endBulkCaching()
+
+        if abortedByFailures {
+            var text = "连续 \(Self.maxConsecutiveFailures) 章失败，通常是网络不可用或站点拒绝访问。"
+            text += "本次已缓存 \(cachedChapters) 章，未固定保留。"
+            if let firstFailure { text += "\n\(firstFailure)" }
+            return Notice(
+                symbol: "wifi.exclamationmark",
+                title: "已停止缓存",
+                detail: text,
+                isWarning: true
+            )
+        }
 
         if cancelled {
             return Notice(
@@ -266,6 +299,24 @@ final class BatchLibraryOperations {
         var failedBooks: [String] = []
         var firstFailure: String?
         var cancelled = false
+        var abortedByFailures = false
+        var consecutiveFailures = 0
+
+        // Load the model once. `translateChapterWithAgent` calls `prepareModel()`
+        // on every invocation, so a model that is installed but fails to load
+        // used to be retried once per chapter, each attempt blocking.
+        do {
+            headline = "正在加载翻译模型…"
+            detail = ""
+            try await app.translation.prepareModel()
+        } catch {
+            return Notice(
+                symbol: "cpu",
+                title: "模型加载失败",
+                detail: error.localizedDescription,
+                isWarning: true
+            )
+        }
 
         for book in books {
             if Task.isCancelled {
@@ -308,6 +359,7 @@ final class BatchLibraryOperations {
                         )
                         try await app.translationStore.save(result)
                         translated += 1
+                        consecutiveFailures = 0
                     } catch {
                         if Task.isCancelled
                             || error.isAppCancellation
@@ -316,8 +368,13 @@ final class BatchLibraryOperations {
                             break
                         }
                         failures += 1
+                        consecutiveFailures += 1
                         if firstFailure == nil {
                             firstFailure = error.localizedDescription
+                        }
+                        if consecutiveFailures >= Self.maxConsecutiveFailures {
+                            abortedByFailures = true
+                            break
                         }
                     }
                     advanceProgress()
@@ -332,7 +389,19 @@ final class BatchLibraryOperations {
                     }
                 }
             }
-            if cancelled { break }
+            if cancelled || abortedByFailures { break }
+        }
+
+        if abortedByFailures {
+            var text = "连续 \(Self.maxConsecutiveFailures) 章失败，已停止本次翻译。"
+            text += "已翻译 \(translated) 话会保留。"
+            if let firstFailure { text += "\n\(firstFailure)" }
+            return Notice(
+                symbol: "exclamationmark.triangle",
+                title: "已停止翻译",
+                detail: text,
+                isWarning: true
+            )
         }
 
         if cancelled {
@@ -454,20 +523,30 @@ final class BatchLibraryOperations {
             guard let self else { return }
             var cleared = 0
             var failures = 0
+            var failedBooks: [String] = []
             var firstFailure: String?
 
             for book in books {
                 if Task.isCancelled { break }
                 self.headline = "清除《\(book.novel.title)》缓存"
+                var failed = false
                 do {
                     try await app.chapterCache.removeBook(code: book.novel.code)
-                    try await app.translationStore.removeBook(code: book.novel.code)
-                    cleared += 1
                 } catch {
+                    failed = true
+                    if firstFailure == nil { firstFailure = error.localizedDescription }
+                }
+                do {
+                    try await app.translationStore.removeBook(code: book.novel.code)
+                } catch {
+                    failed = true
+                    if firstFailure == nil { firstFailure = error.localizedDescription }
+                }
+                if failed {
                     failures += 1
-                    if firstFailure == nil {
-                        firstFailure = error.localizedDescription
-                    }
+                    failedBooks.append(book.novel.title)
+                } else {
+                    cleared += 1
                 }
                 self.advanceProgress()
             }
@@ -483,6 +562,7 @@ final class BatchLibraryOperations {
                 )
             } else if failures > 0 {
                 var text = "\(cleared) 本已清除 · \(failures) 本失败。"
+                text += "失败：" + failedBooks.map { "《\($0)》" }.joined(separator: "、") + "。"
                 if let firstFailure {
                     text += "\n\(firstFailure)"
                 }

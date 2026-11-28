@@ -150,17 +150,51 @@ enum AppFiles {
         excludeFromBackup(models)
     }
 
+    /// Merges a legacy pin file into its destination. Both layouts can coexist
+    /// after a rollback or a restored container, and the two calls in
+    /// `prepareStorage()` target the same file — deleting the source whenever
+    /// the destination existed used to throw away the newer set of pins, after
+    /// which the LRU trimmer quietly evicted explicitly downloaded chapters.
     private static func migratePinFile(_ source: URL, to destination: URL, fileManager: FileManager) {
         guard fileManager.fileExists(atPath: source.path) else { return }
-        do {
-            if fileManager.fileExists(atPath: destination.path) {
-                try fileManager.removeItem(at: source)
-            } else {
+        guard fileManager.fileExists(atPath: destination.path) else {
+            do {
                 try fileManager.moveItem(at: source, to: destination)
+            } catch {
+                logger.error("固定章节迁移失败: \(error.localizedDescription, privacy: .public)")
             }
-        } catch {
-            logger.error("固定章节迁移失败: \(error.localizedDescription, privacy: .public)")
+            return
         }
+
+        do {
+            let merged = try mergedPinPayload(primary: destination, secondary: source)
+            try merged.write(to: destination, options: .atomic)
+            try fileManager.removeItem(at: source)
+        } catch {
+            // Leave the source in place rather than risk losing pins.
+            logger.error("固定章节合并失败: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    private static func mergedPinPayload(primary: URL, secondary: URL) throws -> Data {
+        func books(at url: URL) -> [String: [Int]] {
+            guard let data = try? Data(contentsOf: url),
+                  let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let raw = object["books"] as? [String: [Any]] else { return [:] }
+            var result: [String: [Int]] = [:]
+            for (code, values) in raw {
+                let indexes = values.compactMap { ($0 as? NSNumber)?.intValue }
+                if !indexes.isEmpty { result[code] = indexes }
+            }
+            return result
+        }
+
+        var union = books(at: primary)
+        for (code, indexes) in books(at: secondary) {
+            union[code] = Array(Set(union[code] ?? []).union(indexes)).sorted()
+        }
+        let payload: [String: Any] = ["version": 1, "books": union]
+        return try JSONSerialization.data(withJSONObject: payload)
     }
 
     static func ensure(_ url: URL) -> URL {
@@ -278,6 +312,8 @@ enum JSONFileError: LocalizedError {
 }
 
 enum JSONFile {
+    private static let logger = Logger(subsystem: "app.shiori.narou", category: "storage")
+
     /// Returns nil only when the file does not exist. Use this in stores that
     /// need to distinguish a first launch from a corrupt/unreadable file.
     static func loadChecked<T: Decodable>(_ type: T.Type, from url: URL) throws -> T? {
@@ -323,18 +359,26 @@ enum JSONFile {
     }
 
     /// Move a corrupt file aside instead of leaving it in place to fail every
-    /// launch. Returns the backup URL when it succeeded.
+    /// launch. The backup goes into a `Quarantine` subdirectory and drops the
+    /// original extension: every store enumerates `*.json` in the live
+    /// directory, so a quarantined file left there reappeared as a phantom
+    /// entry, failed to decode again, and was renamed again on every launch.
     @discardableResult
     static func quarantine(_ url: URL) -> URL? {
         guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+        let directory = AppFiles.ensure(url.deletingLastPathComponent()
+            .appendingPathComponent("Quarantine", isDirectory: true))
         let stamp = Int(Date().timeIntervalSince1970)
-        let backup = url.deletingPathExtension()
-            .appendingPathExtension("corrupt-\(stamp)")
-            .appendingPathExtension(url.pathExtension)
+        let base = url.deletingPathExtension().lastPathComponent
+        let backup = directory.appendingPathComponent("\(base)-\(stamp).\(url.pathExtension).corrupt")
         do {
+            if FileManager.default.fileExists(atPath: backup.path) {
+                try FileManager.default.removeItem(at: backup)
+            }
             try FileManager.default.moveItem(at: url, to: backup)
             return backup
         } catch {
+            logger.error("隔离损坏文件失败 \(url.lastPathComponent, privacy: .public): \(error.localizedDescription, privacy: .public)")
             return nil
         }
     }

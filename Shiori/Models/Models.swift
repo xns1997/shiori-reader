@@ -177,7 +177,10 @@ struct AnimeCatalogPage: Sendable {
 struct ChapterGroup: Identifiable, Codable, Hashable, Sendable {
     var title: String
     var chapters: [TOCChapter]
-    var id: String { title }
+    /// Title plus the first chapter index: an ungrouped remainder following a
+    /// named group is also called "正文", and duplicate `ForEach` ids make
+    /// SwiftUI render the wrong rows.
+    var id: String { "\(title)#\(chapters.first?.index ?? -1)" }
 }
 
 struct TOCChapter: Identifiable, Codable, Hashable, Sendable {
@@ -454,6 +457,10 @@ struct ChapterTranslation: Codable, Hashable, Sendable {
     var pageCharacterBudget: Int? = nil
     var agentVersion: Int? = nil
     var autoGlossaryAdded: Int? = nil
+    /// Paragraphs the model never produced output for. Non-zero means this
+    /// document is usable but incomplete: the cache policy treats it as stale so
+    /// a retranslation repairs it instead of keeping the gap forever.
+    var incompleteParagraphs: Int? = nil
 
     var targetText: String {
         paragraphs.map(\.target).joined(separator: "\n\n")
@@ -571,7 +578,15 @@ enum SearchOrder: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    var apiValue: String { rawValue }
+    var apiValue: String {
+        // The API only accepts `generalfirstup`. Passing `firstup` is ignored
+        // silently and falls back to 新着更新順, which made the sort look like it
+        // did nothing while the chip claimed it was active.
+        switch self {
+        case .firstup: "generalfirstup"
+        default: rawValue
+        }
+    }
 }
 
 enum CompletionFilter: String, CaseIterable, Identifiable, Sendable {
@@ -606,9 +621,13 @@ struct ReaderRequest: Identifiable, Hashable {
     var novel: Novel
     var chapterIndex: Int = 1
     var pageIndex: Int = 0
+    /// Fractional position the saved page index represented, plus the page count
+    /// it was recorded against. A different layout between sessions moves the
+    /// same text to a different page index, so the raw index alone is unreliable.
+    var pageProgress: Double? = nil
+    var savedPageCount: Int? = nil
     var initialMode: ReadingMode = .original
     var targetLanguage: TranslationLanguage = .simplifiedChinese
-    var beganFromShelf: Bool = false
 }
 
 struct SearchIntent: Equatable {

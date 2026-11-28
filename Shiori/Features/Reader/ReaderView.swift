@@ -30,6 +30,8 @@ struct ReaderScreen: View {
     @State private var readerMetrics: LayoutMetrics?
     @State private var bridge: ChapterBridge?
     @State private var isPreparingBridge = false
+    @State private var bridgePrepTask: Task<Void, Never>?
+    @State private var bridgePrepCancelled = false
     @State private var pendingBridgeOffsetChapter: Int?
     @State private var bridgeSuppressedChapter: Int?
     @State private var lastRenderedChapter: Int?
@@ -43,6 +45,10 @@ struct ReaderScreen: View {
     @State private var showEndCard = false
     @State private var glossaryEditorRequest: ReaderGlossaryEditorRequest?
     @State private var lastTextInteraction = Date.distantPast
+    /// Failures raised while the reader is on screen. The root alert cannot
+    /// present over a `fullScreenCover`/`sheet`, so the reader claims them and
+    /// renders them inline instead of dropping them.
+    @State private var actionFailure: AppFailure?
     @FocusState private var keyboardFocused: Bool
 
     @AppStorage("reader.fontSize") private var fontSize = 18.0
@@ -102,6 +108,9 @@ struct ReaderScreen: View {
                 if let chapter = viewModel.chapter {
                     readingLayer(chapter: chapter, metrics: metrics)
                         .opacity(viewModel.isLoading ? 0 : 1)
+                        // opacity(0) still hit-tests: the previous chapter kept
+                        // receiving taps and swipes while the next one loaded.
+                        .allowsHitTesting(!viewModel.isLoading)
                         .id(viewModel.readingMode)
                         .transition(.opacity)
                     if let bridge {
@@ -126,6 +135,10 @@ struct ReaderScreen: View {
 
                 if let message = readerErrorMessage {
                     readerErrorBanner(message: message)
+                }
+
+                if let failure = actionFailure {
+                    actionFailureBanner(failure)
                 }
 
                 if app.translation.activity.isBusy {
@@ -156,6 +169,12 @@ struct ReaderScreen: View {
                     .transition(.move(edge: .leading).combined(with: .opacity))
                     .zIndex(30)
                 }
+
+                // A separate child keeps this already-huge body expression
+                // type-checkable. The reader is a separate presentation, so the
+                // root-level toast host is never visible from in here.
+                ReaderToastLayer()
+                    .zIndex(40)
             }
             .sheet(item: $glossaryEditorRequest) { request in
                 GlossaryTermEditor(
@@ -297,7 +316,9 @@ struct ReaderScreen: View {
             .onChange(of: showEndCard) { _, shown in
                 keyboardFocused = !shown
             }
+            .modifier(ReaderFailureClaim(failure: $actionFailure))
             .onDisappear {
+                bridgePrepTask?.cancel()
                 viewModel.cancelPrefetch()
                 if app.translation.activity.isBusy {
                     app.translation.cancel()
@@ -308,52 +329,23 @@ struct ReaderScreen: View {
         .background(theme.background)
         .focusable()
         .focused($keyboardFocused)
-        .onKeyPress(.leftArrow) {
-            guard canPageWithKeyboard else { return .ignored }
-            turnPage(forward: false)
-            return .handled
-        }
-        .onKeyPress(.rightArrow) {
-            guard canPageWithKeyboard else { return .ignored }
-            turnPage(forward: true)
-            return .handled
-        }
-        .onKeyPress(.space) {
-            guard canPageWithKeyboard else { return .ignored }
-            turnPage(forward: true)
-            return .handled
-        }
-        .onKeyPress(.pageUp) {
-            guard canPageWithKeyboard else { return .ignored }
-            turnPage(forward: false)
-            return .handled
-        }
-        .onKeyPress(.pageDown) {
-            guard canPageWithKeyboard else { return .ignored }
-            turnPage(forward: true)
-            return .handled
-        }
-        .onKeyPress(.escape) {
-            if showEndCard {
-                showEndCard = false
-            } else if showTOCPage {
-                showTOCPage = false
-            } else if activeSheet != nil {
-                activeSheet = nil
-            } else {
-                closeReader()
+        .modifier(ReaderKeyboardShortcuts(
+            isEnabled: canPageWithKeyboard,
+            previousPage: { turnPage(forward: false) },
+            nextPage: { turnPage(forward: true) },
+            toggleChrome: { chromeVisible.toggle() },
+            escape: {
+                if showEndCard {
+                    showEndCard = false
+                } else if showTOCPage {
+                    showTOCPage = false
+                } else if activeSheet != nil {
+                    activeSheet = nil
+                } else {
+                    closeReader()
+                }
             }
-            return .handled
-        }
-        .onKeyPress(characters: CharacterSet(charactersIn: "hjkl")) { press in
-            switch press.characters {
-            case "h": turnPage(forward: false)
-            case "l", "j": turnPage(forward: true)
-            case "k": chromeVisible.toggle()
-            default: break
-            }
-            return .handled
-        }
+        ))
         .sheet(item: $activeSheet) { sheet in
             sheetContent(sheet)
                 .environment(app)
@@ -686,7 +678,9 @@ struct ReaderScreen: View {
     }
 
     private func translateButton(compact: Bool) -> some View {
-        let busy = app.translation.activity.isBusy
+        // A speculative prefetch must never disable the explicit action: the
+        // action handler already yields to the user by cancelling it.
+        let busy = app.translation.activity.isBusy && !app.translation.isBusyWithPrefetch
         let title = translationButtonTitle(compact: compact)
         return Button {
             translateOrRetranslate()
@@ -726,7 +720,9 @@ struct ReaderScreen: View {
     }
 
     private func translationButtonTitle(compact: Bool) -> String {
-        if app.translation.activity.isBusy { return "翻译中…" }
+        if app.translation.activity.isBusy, !app.translation.isBusyWithPrefetch {
+            return "翻译中…"
+        }
         if viewModel.translation == nil { return compact ? "翻译" : "翻译本章" }
         if viewModel.translationIsStale {
             return compact ? "更新后重译" : "更新术语后重译"
@@ -743,6 +739,12 @@ struct ReaderScreen: View {
         guard pendingReadingMode == nil else { return }
         if viewModel.translation != nil {
             viewModel.switchMode(mode)
+            return
+        }
+        // An explicit translation is already running: the tap cannot do anything
+        // useful, so make that visible instead of silently returning.
+        if app.translation.activity.isBusy, !app.translation.isBusyWithPrefetch {
+            app.showToast("正在翻译本章，请稍候", symbol: "hourglass")
             return
         }
         if app.translation.activity.isBusy {
@@ -1007,6 +1009,12 @@ struct ReaderScreen: View {
                 Text("正在衔接下一话…")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(theme.text)
+                Button("取消") {
+                    cancelBridgePreparation()
+                }
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(theme.accent)
+                .buttonStyle(.plain)
             }
             .padding(.horizontal, 13)
             .padding(.vertical, 8)
@@ -1049,6 +1057,58 @@ struct ReaderScreen: View {
             .padding(.bottom, 116)
         }
         .transition(.opacity.combined(with: .offset(y: 6)))
+    }
+
+    /// Inline, dismissible failure card for actions taken inside the reader
+    /// (saving a translation, clearing it, …). Placed at the top so it never
+    /// collides with the bottom banners, the translation pill or toasts.
+    private func actionFailureBanner(_ failure: AppFailure) -> some View {
+        VStack(spacing: 0) {
+            HStack(alignment: .top, spacing: 9) {
+                Image(systemName: "exclamationmark.triangle")
+                    .foregroundStyle(Palette.vermilion)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(failure.title)
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(theme.text)
+                    Text(failure.message)
+                        .font(.system(size: 11))
+                        .foregroundStyle(theme.secondaryText)
+                        .lineLimit(3)
+                }
+                Spacer(minLength: 8)
+                if let retry = failure.retry {
+                    Button("重试") {
+                        withAnimation(.easeOut(duration: 0.2)) { actionFailure = nil }
+                        retry()
+                    }
+                    .font(.system(size: 11, weight: .semibold))
+                }
+                Button {
+                    withAnimation(.easeOut(duration: 0.2)) { actionFailure = nil }
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10, weight: .bold))
+                }
+                .accessibilityLabel("关闭提示")
+            }
+            .foregroundStyle(theme.text)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .background(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(.regularMaterial)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .stroke(theme.secondaryText.opacity(0.16), lineWidth: 0.6)
+                    )
+            )
+            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: 520)
+        .padding(.horizontal, 16)
+        .padding(.top, 10)
+        .transition(.opacity.combined(with: .offset(y: -6)))
     }
 
     private func endCard(metrics: LayoutMetrics) -> some View {
@@ -1201,15 +1261,17 @@ struct ReaderScreen: View {
             }
             return
         }
-        if isPreparingBridge { return }
-
+        // No early return while a preview is preparing: `prepareBridge` with
+        // advanceOnFallback falls through to a normal advance, whereas returning
+        // here made taps and swipes do nothing for up to a minute.
         let canBridge = viewModel.readingMode != .bilingual
             && currentPagesPerSpread == 2
             && pageIndex >= max(0, pages.count - 1)
             && (pageIndex - pageOffset).isMultiple(of: currentPagesPerSpread)
             && readerMetrics != nil
         if canBridge, let metrics = readerMetrics {
-            Task { await prepareBridge(metrics: metrics, advanceOnFallback: true) }
+            bridgePrepCancelled = false
+            bridgePrepTask = Task { await prepareBridge(metrics: metrics, advanceOnFallback: true) }
             return
         }
         advanceToNextChapterNormally()
@@ -1225,7 +1287,9 @@ struct ReaderScreen: View {
         bridge = nil
         pageOffset = 0
         pendingBridgeOffsetChapter = nil
-        lastFraction = 0
+        // `lastFraction` is only used while the chapter stays the same. Zeroing
+        // it here made a *failed* advance jump to page 1 on the next re-layout,
+        // because the page never actually changed.
         Task { await viewModel.nextChapter() }
     }
 
@@ -1234,7 +1298,6 @@ struct ReaderScreen: View {
         bridge = nil
         pageOffset = 0
         pendingBridgeOffsetChapter = nil
-        lastFraction = 1
         Task { await viewModel.previousChapter() }
     }
 
@@ -1248,7 +1311,16 @@ struct ReaderScreen: View {
               !pages.isEmpty,
               pageIndex >= max(0, pages.count - 1),
               (pageIndex - pageOffset).isMultiple(of: currentPagesPerSpread) else { return }
-        Task { await prepareBridge(metrics: metrics, advanceOnFallback: false) }
+        bridgePrepCancelled = false
+        bridgePrepTask = Task { await prepareBridge(metrics: metrics, advanceOnFallback: false) }
+    }
+
+    /// Explicit user cancellation of the cross-chapter bridge. It must not be
+    /// mistaken for the "advance anyway" fallback.
+    private func cancelBridgePreparation() {
+        bridgePrepCancelled = true
+        bridgePrepTask?.cancel()
+        bridgePrepTask = nil
     }
 
     @MainActor
@@ -1342,6 +1414,11 @@ struct ReaderScreen: View {
                 chromeVisible = true
             }
         } catch {
+            if Task.isCancelled || bridgePrepCancelled {
+                bridgePrepCancelled = false
+                bridgeSuppressedChapter = sourceChapter
+                return
+            }
             if advanceOnFallback {
                 advanceToNextChapterNormally()
             } else {
@@ -1378,7 +1455,12 @@ struct ReaderScreen: View {
 
     private var translationErrorMessage: String? {
         if let error = viewModel.translationError { return error }
-        if case .failed(let message) = app.translation.activity { return message }
+        // A failed prefetch or title is speculative: the chapter itself may be
+        // perfectly fine, so it must not raise a persistent red banner.
+        if case .failed(let message) = app.translation.activity,
+           !app.translation.lastFailureWasBackground {
+            return message
+        }
         return nil
     }
 
@@ -1440,7 +1522,10 @@ struct ReaderScreen: View {
             viewModel.readingMode.rawValue,
             viewModel.displayChapterHeadingTitle ?? "",
             viewModel.translation?.createdAt.timeIntervalSince1970.description ?? "none",
-            "\(fontSize)", "\(lineSpacing)", typefaceRaw, themeRaw,
+            // `themeRaw` is deliberately absent: colours do not change the
+            // layout, and keeping it here repaginated the whole chapter on every
+            // paper switch.
+            "\(fontSize)", "\(lineSpacing)", typefaceRaw,
             "\(Int(metrics.contentSize.width))x\(Int(metrics.contentSize.height))",
             "spread:\(metrics.pagesPerSpread)",
             "offset:\(pageOffset)",
@@ -1468,9 +1553,17 @@ struct ReaderScreen: View {
         let chapterChanged = lastRenderedChapter != viewModel.currentChapterIndex
         let target: Int
         if chapterChanged {
-            target = viewModel.desiredInitialPage == Int.max
-                ? newPages.count - 1
-                : min(max(0, viewModel.desiredInitialPage), newPages.count - 1)
+            if viewModel.desiredInitialPage == Int.max {
+                target = newPages.count - 1
+            } else if let fraction = viewModel.savedPageProgress,
+                      let savedCount = viewModel.savedPageCount,
+                      savedCount != newPages.count {
+                // The layout changed between sessions (window size, rotation,
+                // font size), so the saved index points at different text.
+                target = Int((fraction * Double(max(0, newPages.count - 1))).rounded())
+            } else {
+                target = min(max(0, viewModel.desiredInitialPage), newPages.count - 1)
+            }
         } else {
             target = Int(round(lastFraction * Double(max(0, newPages.count - 1))))
         }
@@ -1488,7 +1581,7 @@ struct ReaderScreen: View {
         pageIndex = alignedTarget
         lastRenderedChapter = viewModel.currentChapterIndex
         lastFraction = newPages.count > 1 ? Double(pageIndex) / Double(newPages.count - 1) : 0
-        viewModel.setPageCount(newPages.count)
+        viewModel.setPageCount(newPages.count, page: alignedTarget)
         paginationGeneration = UUID()
     }
 
@@ -2325,5 +2418,88 @@ struct BilingualReadingView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(.horizontal, 30)
         .padding(.top, topInset)
+    }
+}
+
+/// Bottom toast layer for the reader. It is a separate `View` so the reader's
+/// body stays within the type-checker's limits, and because the reader is its
+/// own presentation the root-level host would be hidden behind it.
+struct ReaderToastLayer: View {
+    @Environment(AppEnvironment.self) private var app
+
+    var body: some View {
+        VStack {
+            Spacer(minLength: 0)
+            if let toast = app.toast {
+                ToastView(message: toast)
+                    .padding(.bottom, 122)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .task(id: toast.id) {
+                        AccessibilityNotification.Announcement(toast.text).post()
+                        try? await Task.sleep(for: .seconds(2.6))
+                        guard app.toast?.id == toast.id else { return }
+                        withAnimation(.spring(response: 0.35, dampingFraction: 0.9)) {
+                            app.toast = nil
+                        }
+                    }
+            }
+        }
+        .animation(.spring(response: 0.36, dampingFraction: 0.9), value: app.toast?.id)
+        .allowsHitTesting(false)
+    }
+}
+
+/// Claims failures raised while the reader is presented. The root alert cannot
+/// present over a `fullScreenCover`/`sheet`, so without this every failure that
+/// happened during reading (saving a translation, clearing it, …) was dropped.
+private struct ReaderFailureClaim: ViewModifier {
+    @Binding var failure: AppFailure?
+    @State private var reporter = AppErrorReporter.shared
+
+    func body(content: Content) -> some View {
+        content.onChange(of: reporter.current?.id) { _, _ in
+            guard let next = reporter.current else { return }
+            reporter.dismiss()
+            withAnimation(.easeOut(duration: 0.2)) { failure = next }
+        }
+    }
+}
+
+/// Reading keyboard shortcuts. Extracted from the reader body so that
+/// expression stays within the type-checker's limits.
+private struct ReaderKeyboardShortcuts: ViewModifier {
+    var isEnabled: Bool
+    var previousPage: () -> Void
+    var nextPage: () -> Void
+    var toggleChrome: () -> Void
+    var escape: () -> Void
+
+    func body(content: Content) -> some View {
+        content
+            .onKeyPress(.leftArrow) { page { previousPage() } }
+            .onKeyPress(.rightArrow) { page { nextPage() } }
+            .onKeyPress(.space) { page { nextPage() } }
+            .onKeyPress(.pageUp) { page { previousPage() } }
+            .onKeyPress(.pageDown) { page { nextPage() } }
+            .onKeyPress(.escape) {
+                escape()
+                return .handled
+            }
+            .onKeyPress(characters: CharacterSet(charactersIn: "hjkl")) { press in
+                guard isEnabled else { return .ignored }
+                switch press.characters {
+                case "h": previousPage()
+                case "l", "j": nextPage()
+                case "k": toggleChrome()
+                default: break
+                }
+                return .handled
+            }
+    }
+
+    private func page(_ action: () -> Void) -> KeyPress.Result {
+        guard isEnabled else { return .ignored }
+        action()
+        return .handled
     }
 }

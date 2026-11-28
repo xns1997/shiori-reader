@@ -13,6 +13,8 @@ struct RecommendationsView: View {
     @State private var sections: [RecommendationSection] = []
     @State private var isLoading = true
     @State private var errorMessage: String?
+    /// A section failed while the rest succeeded; shown above the content.
+    @State private var partialFailure: String?
     @State private var hasLoaded = false
 
     private var tasteGenres: [(genre: BigGenre, count: Int)] {
@@ -36,6 +38,11 @@ struct RecommendationsView: View {
                         Task { await load(force: true) }
                     }
                 } else {
+                    if let errorMessage {
+                        InlineErrorCard(message: errorMessage) {
+                            Task { await load(force: true) }
+                        }
+                    }
                     ForEach(sections) { section in
                         recommendationSection(section)
                     }
@@ -143,6 +150,7 @@ struct RecommendationsView: View {
         guard force || !hasLoaded else { return }
         isLoading = true
         errorMessage = nil
+        partialFailure = nil
         let libraryCodes = Set(app.library.books.map(\.novel.code))
         var newSections: [RecommendationSection] = []
 
@@ -162,11 +170,19 @@ struct RecommendationsView: View {
                     ))
                 }
                 let trendFiltered = trendNovels.filter { !libraryCodes.contains($0.code) }
-                newSections.append(RecommendationSection(
-                    title: "这周大家都在读",
-                    subtitle: "本周全站人气",
-                    novels: Array(trendFiltered.prefix(8))
-                ))
+                if !trendFiltered.isEmpty {
+                    newSections.append(RecommendationSection(
+                        title: "这周大家都在读",
+                        subtitle: "本周全站人气",
+                        novels: Array(trendFiltered.prefix(8))
+                    ))
+                } else {
+                    // An empty heading with no rows was rendered because the
+                    // failed request was swallowed into an empty array.
+                    partialFailure = trendNovels.isEmpty
+                        ? "本周人气榜暂时没有送达。"
+                        : partialFailure
+                }
 
                 if tasteGenres.count > 1 {
                     let second = tasteGenres[1]
@@ -213,6 +229,10 @@ struct RecommendationsView: View {
             if newSections.isEmpty {
                 if sections.isEmpty {
                     errorMessage = "网络暂时没有回应，稍后再试。"
+                } else {
+                    // Keep the failure visible on a pull-to-refresh that produced
+                    // nothing; the old code cleared the spinner and said nothing.
+                    errorMessage = "刷新失败，正在显示上次的推荐。"
                 }
                 isLoading = false
                 hasLoaded = !sections.isEmpty
@@ -221,7 +241,7 @@ struct RecommendationsView: View {
 
             withAnimation(.easeOut(duration: 0.3)) {
                 sections = newSections
-                errorMessage = nil
+                errorMessage = partialFailure
                 isLoading = false
                 hasLoaded = true
             }

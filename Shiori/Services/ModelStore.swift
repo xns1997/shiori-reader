@@ -184,19 +184,12 @@ final class ModelStore {
     }
 
     private func bundledModel() -> InstalledModel? {
-        guard let resourceURL = Bundle.main.resourceURL,
-              let enumerator = FileManager.default.enumerator(
-                at: resourceURL,
-                includingPropertiesForKeys: [.fileSizeKey],
-                options: [.skipsHiddenFiles, .skipsPackageDescendants]
-              ) else { return nil }
-
-        var found: [URL] = []
-        for case let url as URL in enumerator where url.pathExtension.lowercased() == "gguf" {
-            found.append(url)
-            if found.count >= 8 { break }
-        }
-        let preferred = found.first { $0.lastPathComponent == ModelQuant.q4KM.fileName } ?? found.first
+        // `urls(forResourcesWithExtension:)` is a direct lookup; the previous
+        // recursive enumerator walked the entire resource tree on the main actor
+        // on every launch and after every model operation.
+        let found = Bundle.main.urls(forResourcesWithExtension: "gguf", subdirectory: nil) ?? []
+        let preferred = found.first { $0.lastPathComponent == ModelQuant.q4KM.fileName }
+            ?? found.sorted { $0.lastPathComponent < $1.lastPathComponent }.first
         guard let preferred else { return nil }
         let values = try? preferred.resourceValues(forKeys: [.fileSizeKey])
         return InstalledModel(
@@ -266,7 +259,12 @@ final class ModelStore {
             AppErrorReporter.shared.report(error, context: "移除模型失败")
             return false
         }
-        cleanupDownloadArtifacts()
+        // A delete for one quant must never clear the staging files of a
+        // different download that is currently running: the transfer would then
+        // fail validation and lose its resume data.
+        if !downloadState.isActive {
+            cleanupDownloadArtifacts()
+        }
         return true
     }
 

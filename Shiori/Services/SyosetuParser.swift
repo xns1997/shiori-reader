@@ -246,10 +246,14 @@ enum SyosetuParser {
 
     static func decodeEntities(_ text: String) -> String {
         var output = text
-        let named: [String: String] = [
-            "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": "\"",
-            "&#39;": "'", "&apos;": "'", "&nbsp;": " ",
-            "&hellip;": "…", "&mdash;": "—", "&ndash;": "–",
+        // Ordered, not a dictionary: Swift randomises dictionary iteration per
+        // process, so double-escaped text (`&amp;lt;`) decoded differently between
+        // launches. `&amp;` must run last so `&amp;lt;` becomes `&lt;`, not `<`.
+        let named: [(String, String)] = [
+            ("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""),
+            ("&#39;", "'"), ("&apos;", "'"), ("&nbsp;", " "),
+            ("&hellip;", "…"), ("&mdash;", "—"), ("&ndash;", "–"),
+            ("&amp;", "&"),
         ]
         for (entity, replacement) in named {
             output = output.replacingOccurrences(of: entity, with: replacement)

@@ -9,6 +9,9 @@ struct SearchView: View {
     @State private var page = 0
     @State private var isLoading = false
     @State private var isLoadingMore = false
+    /// The visible error came from loading the next page, not from a fresh
+    /// search, so retry must resume that page instead of restarting at page 1.
+    @State private var loadMoreFailed = false
     @State private var errorMessage: String?
     @State private var lastRequestKey = ""
     @State private var activeSearchID = UUID()
@@ -287,9 +290,23 @@ struct SearchView: View {
                         Spacer()
                     }
                     .padding(.vertical, 18)
+                } else if !results.isEmpty, results.count >= totalCount || page >= 100 {
+                    // The heading advertises the real total, so the list must say
+                    // when it has stopped short of it (the page cap is 100).
+                    Text(page >= 100 && results.count < totalCount
+                         ? "已显示前 \(results.count) 部，翻页上限已到。"
+                         : "已到末尾。")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Palette.inkTertiary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 14)
                 } else if let errorMessage {
                     InlineErrorCard(message: errorMessage) {
-                        Task { await search(reset: true, force: true) }
+                        if loadMoreFailed {
+                            Task { await loadMoreIfNeeded() }
+                        } else {
+                            Task { await search(reset: true, force: true) }
+                        }
                     }
                     .padding(.top, 14)
                 }
@@ -427,37 +444,51 @@ struct SearchView: View {
 
     private func search(reset: Bool, force: Bool = false) async {
         if reset {
+            // Re-running the identical query is a no-op only once a result for it
+            // actually exists; `lastRequestKey` is committed on success below.
             guard force || lastRequestKey != searchKey || results.isEmpty else { return }
-            lastRequestKey = searchKey
-            // Keep the previous result set visible while refreshing. On a
-            // transient failure the user should never lose the list they
-            // were already reading.
+            if lastRequestKey != searchKey {
+                // Different query: drop the previous rows so a failure cannot
+                // show the old result set under the new heading.
+                results = []
+                totalCount = 0
+                page = 1
+            }
         }
 
         let requestID = UUID()
         activeSearchID = requestID
         isLoading = true
         errorMessage = nil
+        if reset { loadMoreFailed = false }
         let requestedQuery = query
         let requestedFilters = filters
+        let requestedKey = searchKey
 
         do {
             let response = try await app.api.search(query: requestedQuery, page: 1, filters: requestedFilters)
-            guard activeSearchID == requestID, !Task.isCancelled else { return }
+            guard activeSearchID == requestID else { return }
+            guard !Task.isCancelled else {
+                isLoading = false
+                return
+            }
             withAnimation(.easeOut(duration: 0.25)) {
                 results = response.novels
                 totalCount = response.totalCount
                 page = 1
+                lastRequestKey = requestedKey
                 isLoading = false
             }
         } catch {
-            guard activeSearchID == requestID, !Task.isCancelled else { return }
+            guard activeSearchID == requestID else { return }
+            // A cancelled request must never leave `isLoading` set: that used to
+            // disable infinite scrolling for the rest of the session.
+            isLoading = false
             if error.isAppCancellation {
                 errorMessage = nil
             } else {
                 errorMessage = error.localizedDescription
             }
-            isLoading = false
         }
     }
 
@@ -480,6 +511,7 @@ struct SearchView: View {
             totalCount = response.totalCount
             page = requestedPage
             errorMessage = nil
+            loadMoreFailed = false
         } catch {
             guard activeSearchID == requestID, !Task.isCancelled else {
                 isLoadingMore = false
@@ -489,6 +521,7 @@ struct SearchView: View {
                 errorMessage = nil
             } else {
                 errorMessage = error.localizedDescription
+                loadMoreFailed = true
             }
         }
         isLoadingMore = false

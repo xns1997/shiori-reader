@@ -1,12 +1,31 @@
 import SwiftUI
 
-private enum AppRoute: Hashable {
+/// Destinations pushed inside a section's navigation stack.
+enum AppRoute: Hashable, Identifiable {
     case settings
     case data
     case rankings
     case anime
     case glossary
     case appIcon
+    case modelSettings
+    case prefetchSettings
+    case about
+
+    var id: String { String(describing: self) }
+
+    /// Compact layouts have no tab for these sections; they are presented as a
+    /// pushed sheet instead of leaving `selectedSection` pointing at a tab that
+    /// does not exist.
+    init?(section: AppSection) {
+        switch section {
+        case .settings: self = .settings
+        case .rankings: self = .rankings
+        case .anime: self = .anime
+        case .glossary: self = .glossary
+        default: return nil
+        }
+    }
 }
 
 /// Pushed pages report the title shown in the persistent masthead (macOS).
@@ -53,6 +72,7 @@ struct RootView: View {
     @State private var sidebarVisible = true
     @State private var errorReporter = AppErrorReporter.shared
     @State private var hostSize = CGSize(width: 1_200, height: 820)
+    @State private var compactRoute: AppRoute?
 
     private var usesSplitLayout: Bool {
         #if os(macOS)
@@ -107,23 +127,32 @@ struct RootView: View {
                 .environment(app)
         }
         #endif
-        .overlay(alignment: .bottom) {
-            if let toast = app.toast {
-                ToastView(message: toast)
-                    .padding(.bottom, usesSplitLayout ? 24 : 74)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-                    .task(id: toast.id) {
-                        try? await Task.sleep(for: .seconds(2.6))
-                        guard app.toast?.id == toast.id else { return }
-                        withAnimation(.spring(response: 0.35, dampingFraction: 0.9)) {
-                            app.toast = nil
+        .toastHost(bottomPadding: usesSplitLayout ? 24 : 74)
+        .onChange(of: app.selectedSection) { previous, next in
+            // Compact layouts only have five tabs. A command-menu shortcut or the
+            // drawer can still ask for 设置 / 排行榜 / 动画化 / 术语表; present those
+            // instead of pointing the tab bar at a tag that does not exist.
+            guard !usesSplitLayout else { return }
+            guard let route = AppRoute(section: next) else { return }
+            compactRoute = route
+            app.selectedSection = AppSection.phoneTabs.contains(previous) ? previous : .home
+        }
+        .sheet(item: $compactRoute) { route in
+            NavigationStack {
+                appRouteView(route)
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("完成") { compactRoute = nil }
                         }
                     }
             }
+            .environment(app)
         }
-        .animation(.spring(response: 0.36, dampingFraction: 0.9), value: app.toast?.id)
         .alert(item: Binding(
-            get: { errorReporter.current },
+            // Suppress the alert while the reader is up: the reader owns its own
+            // failure surface, and presenting from a covered hierarchy fails
+            // silently. Anything still pending shows as soon as it closes.
+            get: { app.readerRequest == nil ? errorReporter.current : nil },
             set: { if $0 == nil { errorReporter.dismiss() } }
         )) { failure in
             if let retry = failure.retry {
@@ -330,20 +359,7 @@ private struct SectionNavigation: View {
                     NovelDetailView(novel: novel)
                 }
                 .navigationDestination(for: AppRoute.self) { route in
-                    switch route {
-                    case .settings:
-                        SettingsView()
-                    case .data:
-                        DataManagementView()
-                    case .rankings:
-                        RankingsView(showsPageHeader: false)
-                    case .anime:
-                        AnimeNovelsView(showsPageHeader: false)
-                    case .glossary:
-                        GlossaryView(novel: nil)
-                    case .appIcon:
-                        AppIconSettingsView()
-                    }
+                    appRouteView(route)
                 }
                 #if DEBUG
                 .onAppear {
@@ -724,5 +740,66 @@ struct ToastView: View {
                 .shadow(color: .black.opacity(0.13), radius: 14, y: 6)
         )
         .accessibilityAddTraits(.isStaticText)
+    }
+}
+
+/// Renders the shared toast queue. It has to be applied both at the app root and
+/// inside the reader: a toast raised while a `fullScreenCover`/`sheet` is up would
+/// otherwise be drawn underneath the presentation and never seen, which made
+/// "install a translation model first" look like a dead button.
+struct ToastHostModifier: ViewModifier {
+    @Environment(AppEnvironment.self) private var app
+    var bottomPadding: CGFloat
+
+    func body(content: Content) -> some View {
+        content
+            .overlay(alignment: .bottom) {
+                if let toast = app.toast {
+                    ToastView(message: toast)
+                        .padding(.bottom, bottomPadding)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                        .task(id: toast.id) {
+                            AccessibilityNotification.Announcement(toast.text).post()
+                            try? await Task.sleep(for: .seconds(2.6))
+                            guard app.toast?.id == toast.id else { return }
+                            withAnimation(.spring(response: 0.35, dampingFraction: 0.9)) {
+                                app.toast = nil
+                            }
+                        }
+                }
+            }
+            .animation(.spring(response: 0.36, dampingFraction: 0.9), value: app.toast?.id)
+    }
+}
+
+extension View {
+    func toastHost(bottomPadding: CGFloat) -> some View {
+        modifier(ToastHostModifier(bottomPadding: bottomPadding))
+    }
+}
+
+/// Shared destination builder for `AppRoute`, used by the per-section navigation
+/// stack and by the compact-layout sheet.
+@ViewBuilder
+private func appRouteView(_ route: AppRoute) -> some View {
+    switch route {
+    case .settings:
+        SettingsView()
+    case .data:
+        DataManagementView()
+    case .rankings:
+        RankingsView(showsPageHeader: false)
+    case .anime:
+        AnimeNovelsView(showsPageHeader: false)
+    case .glossary:
+        GlossaryView(novel: nil)
+    case .appIcon:
+        AppIconSettingsView()
+    case .modelSettings:
+        ModelSettingsView()
+    case .prefetchSettings:
+        PrefetchSettingsView()
+    case .about:
+        AboutView()
     }
 }

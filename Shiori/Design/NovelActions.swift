@@ -15,9 +15,13 @@ struct NovelContextActions: View {
         .disabled(app.library.contains(novel.code))
 
         Button {
-            app.openReader(novel: novel, chapterIndex: 1, pageIndex: 0)
+            // Never force chapter 1: `openReader` resumes from the shelf record,
+            // and `addIfNeeded` seeds a brand-new entry at chapter 1 / page 0.
+            // Passing an explicit index here used to overwrite a saved position
+            // with page 0 of chapter 1 for books already being read.
+            app.openReader(novel: novel)
         } label: {
-            Label("开始阅读", systemImage: "book")
+            Label(app.library.contains(novel.code) ? "继续阅读" : "开始阅读", systemImage: "book")
         }
 
         Divider()

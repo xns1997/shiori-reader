@@ -215,12 +215,16 @@ final class GlossaryStore {
 
     func removePrivateGlossary(code: String) throws {
         let code = key(code)
-        guard privateTerms.removeValue(forKey: code) != nil else { return }
+        guard privateTerms[code] != nil else { return }
         let filename = "\(code).json"
         let url = privateDirectory.appendingPathComponent(filename)
+        // Delete on disk first: the old order dropped the terms from memory even
+        // when the unlink failed, so the UI said "failed" while the data was gone
+        // and the next save sweep tried to delete the file again.
         if fileManager.fileExists(atPath: url.path) {
             try fileManager.removeItem(at: url)
         }
+        privateTerms.removeValue(forKey: code)
         managedPrivateFiles.remove(filename)
         saveNow()
     }
@@ -303,7 +307,10 @@ final class GlossaryStore {
                         origin: GlossaryOrigin = .automatic) -> Int {
         let bookCode = novelCode.map(key)
         if let bookCode { _ = deduplicatePrivateTerms(for: bookCode) }
-        let existingTerms = bookCode.flatMap { privateTerms[$0] } ?? publicTerms
+        // Include the public glossary as well: the heuristic extractor mostly
+        // finds the words the public glossary already curates (魔王/勇者/冒険者),
+        // and ignoring them created shadowing duplicates that showed as "重复".
+        let existingTerms = (bookCode.flatMap { privateTerms[$0] } ?? []) + publicTerms
         var existing = Set(existingTerms.map { normalizedSource($0.source) })
         var added = 0
         for suggestion in suggestions where suggestion.included {
@@ -332,7 +339,13 @@ final class GlossaryStore {
 
     // MARK: Persistence
 
-    func saveNow() {
+    /// Writes the glossaries to disk.
+    ///
+    /// - Parameter changedPrivateCode: When only one book's glossary changed, pass
+    ///   its key to write just that file. Rewriting every private glossary on every
+    ///   save happened on the main actor once per translated chapter and the cost
+    ///   grows with the library.
+    func saveNow(changedPrivateCode: String? = nil) {
         let publicFile = GlossaryFile(version: 2, terms: publicTerms)
         var firstFailure: Error?
 
@@ -344,6 +357,7 @@ final class GlossaryStore {
 
         var liveFiles = Set<String>()
         for (code, terms) in privateTerms where !terms.isEmpty {
+            if let changedPrivateCode, code != changedPrivateCode { continue }
             let url = privateDirectory.appendingPathComponent("\(code).json")
             liveFiles.insert(url.lastPathComponent)
             managedPrivateFiles.insert(url.lastPathComponent)
@@ -354,9 +368,10 @@ final class GlossaryStore {
             }
         }
 
-        // A book glossary may have become empty. Remove its file, but leave
-        // anything in the directory that we did not write ourselves alone.
-        if let contents = try? fileManager.contentsOfDirectory(
+        // Removing empty files is only safe on a full flush: a targeted save has
+        // an incomplete `liveFiles` and would delete other books' glossaries.
+        if changedPrivateCode == nil,
+           let contents = try? fileManager.contentsOfDirectory(
             at: privateDirectory,
             includingPropertiesForKeys: nil
         ) {
@@ -520,6 +535,12 @@ final class GlossaryStore {
 
     private func isUsable(_ term: GlossaryTerm) -> Bool {
         term.isEnabled && !term.target.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// Public key for a book's private glossary file. Exposed so callers that
+    /// already know which book changed can save just that one file.
+    func privateKey(for code: String) -> String {
+        key(code)
     }
 
     private func key(_ code: String) -> String {

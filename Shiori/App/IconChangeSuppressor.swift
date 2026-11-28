@@ -62,6 +62,11 @@ private final class IconAlertShieldController: UIViewController {
     override func loadView() {
         let view = UIView()
         view.backgroundColor = .clear
+        // The shield exists only to intercept the system confirmation. Leaving it
+        // interactive made the whole app ignore touches until it was dismissed.
+        view.isUserInteractionEnabled = false
+        view.isAccessibilityElement = false
+        view.accessibilityElementsHidden = true
         self.view = view
     }
 

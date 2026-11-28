@@ -16,6 +16,13 @@ enum CachePolicy {
     static var limitBytes: Int64 {
         Int64(limitMB) * 1024 * 1024
     }
+
+    /// The Settings limit is a budget for *all* automatic caches combined. Each
+    /// cache trims against its own share, otherwise chapters and translations
+    /// could each fill the whole limit and together use twice what was promised.
+    static var perStoreLimitBytes: Int64 {
+        max(32 * 1024 * 1024, limitBytes / 2)
+    }
 }
 
 enum CacheDigest {
@@ -41,6 +48,10 @@ extension ChapterTranslation {
     /// produced by an older agent version are always stale: prompt or parsing
     /// fixes must invalidate the translations they could have poisoned.
     func isStale(sourceText: String, glossary: [String: String]) -> Bool {
+        if (incompleteParagraphs ?? 0) > 0 {
+            // Paragraphs that never got a translation: keep offering a repair.
+            return true
+        }
         if (agentVersion ?? 0) < TranslationPlanner.currentAgentVersion {
             return true
         }
