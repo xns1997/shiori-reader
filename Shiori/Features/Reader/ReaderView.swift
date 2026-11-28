@@ -2413,11 +2413,6 @@ struct ReaderTranslationCapsule: View {
     @Environment(AppEnvironment.self) private var app
     @AppStorage("reader.theme") private var themeRaw = ReaderTheme.washi.rawValue
 
-    /// Wide enough for a full sentence on iPad, still bounded on a phone.
-    private var maxCapsuleWidth: CGFloat {
-        min(460, max(240, metrics.size.width * 0.62))
-    }
-
     private var theme: ReaderTheme { ReaderTheme(rawValue: themeRaw) ?? .washi }
 
     var body: some View {
@@ -2485,7 +2480,6 @@ struct ReaderTranslationCapsule: View {
         }
         .padding(.horizontal, 13)
         .padding(.vertical, 8)
-        .frame(maxWidth: maxCapsuleWidth, alignment: .leading)
         .background(.regularMaterial, in: Capsule())
         .overlay(Capsule().stroke(theme.secondaryText.opacity(0.18), lineWidth: 0.6))
     }
@@ -2564,6 +2558,7 @@ struct ReaderTranslationCapsule: View {
                 .progressViewStyle(.circular)
                 .controlSize(.mini)
                 .tint(theme.accent)
+                .frame(width: 16, height: 16)
             VStack(alignment: .leading, spacing: 1) {
                 Text(prefetching
                      ? "预译第 \(index) / \(total) 话"
@@ -2592,7 +2587,6 @@ struct ReaderTranslationCapsule: View {
         }
         .padding(.horizontal, 13)
         .padding(.vertical, 8)
-        .frame(maxWidth: maxCapsuleWidth, alignment: .leading)
         .background(.regularMaterial, in: Capsule())
         .overlay(Capsule().stroke(theme.secondaryText.opacity(0.18), lineWidth: 0.6))
     }
@@ -2631,6 +2625,7 @@ struct ReaderTranslationCapsule: View {
                 .progressViewStyle(.circular)
                 .controlSize(.mini)
                 .tint(theme.accent)
+                .frame(width: 16, height: 16)
             VStack(alignment: .leading, spacing: 1) {
                 Text("\(caching ? "缓存" : "翻译")第 \(chapter ?? 0) 话 · \(position) / \(total)")
                     .font(.system(size: 11, weight: .semibold))
@@ -2650,7 +2645,6 @@ struct ReaderTranslationCapsule: View {
         }
         .padding(.horizontal, 13)
         .padding(.vertical, 8)
-        .frame(maxWidth: maxCapsuleWidth, alignment: .leading)
         .background(.regularMaterial, in: Capsule())
         .overlay(Capsule().stroke(theme.secondaryText.opacity(0.18), lineWidth: 0.6))
     }
