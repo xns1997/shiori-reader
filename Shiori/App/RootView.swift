@@ -542,6 +542,21 @@ fileprivate struct AppMasthead: View {
     }
 }
 
+/// The iOS sidebar normally inherits `List(.sidebar)` row insets, which makes
+/// the selection capsule look narrow on a wide iPad. The macOS sidebar already
+/// stretches to the edge, so normalize only on iOS.
+private struct SidebarRowChrome: ViewModifier {
+    func body(content: Content) -> some View {
+        #if os(iOS)
+        content
+            .listRowInsets(EdgeInsets())
+            .listRowSeparator(.hidden)
+        #else
+        content
+        #endif
+    }
+}
+
 private struct SidebarView: View {
     @Environment(AppEnvironment.self) private var app
 
@@ -587,6 +602,9 @@ private struct SidebarView: View {
             }
             .listStyle(.sidebar)
             .scrollContentBackground(.hidden)
+            #if os(iOS)
+            .contentMargins(.horizontal, 0, for: .scrollContent)
+            #endif
 
             sidebarFooter
         }
@@ -601,6 +619,7 @@ private struct SidebarView: View {
         }
         .buttonStyle(PressableStyle(scale: 0.992, dim: 0.86))
         .listRowBackground(Color.clear)
+        .modifier(SidebarRowChrome())
     }
 
     private var sidebarFooter: some View {
@@ -635,6 +654,42 @@ private struct SidebarRow: View {
     var isSelected = false
 
     var body: some View {
+        #if os(iOS)
+        ZStack(alignment: .leading) {
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(isSelected ? Palette.vermilionSoft.opacity(0.48) : Color.clear)
+                .padding(.horizontal, 10)
+            label
+                .padding(.horizontal, 40)
+                .padding(.vertical, 7)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if isSelected {
+                RoundedRectangle(cornerRadius: 1)
+                    .fill(Palette.vermilion)
+                    .frame(width: 2, height: 15)
+                    .padding(.leading, 13)
+            }
+        }
+        .contentShape(Rectangle())
+        #else
+        label
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(isSelected ? Palette.vermilionSoft.opacity(0.48) : Color.clear)
+            )
+            .overlay(alignment: .leading) {
+                RoundedRectangle(cornerRadius: 1)
+                    .fill(Palette.vermilion)
+                    .frame(width: 2, height: 15)
+                    .opacity(isSelected ? 1 : 0)
+                    .offset(x: 3)
+            }
+        #endif
+    }
+
+    private var label: some View {
         HStack(spacing: 9) {
             Image(systemName: section.symbol)
                 .font(.system(size: 12.5, weight: .medium))
@@ -644,19 +699,6 @@ private struct SidebarRow: View {
                 .font(.system(size: 13.5, weight: isSelected ? .semibold : .medium, design: .serif))
                 .foregroundStyle(isSelected ? Palette.vermilion : Palette.ink)
             Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 7)
-        .background(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(isSelected ? Palette.vermilionSoft.opacity(0.48) : Color.clear)
-        )
-        .overlay(alignment: .leading) {
-            RoundedRectangle(cornerRadius: 1)
-                .fill(Palette.vermilion)
-                .frame(width: 2, height: 15)
-                .opacity(isSelected ? 1 : 0)
-                .offset(x: 3)
         }
     }
 }
