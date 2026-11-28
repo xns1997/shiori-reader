@@ -2571,8 +2571,8 @@ struct ReaderTranslationCapsule: View {
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(theme.text)
                     .lineLimit(1)
-                if !app.translation.progressText.isEmpty {
-                    Text(app.translation.progressText)
+                if let detail = chapterActivityDetail {
+                    Text(detail)
                         .font(.system(size: 10.5, design: .rounded))
                         .foregroundStyle(theme.secondaryText)
                         .lineLimit(1)
@@ -2595,6 +2595,27 @@ struct ReaderTranslationCapsule: View {
         .frame(maxWidth: maxCapsuleWidth, alignment: .leading)
         .background(.regularMaterial, in: Capsule())
         .overlay(Capsule().stroke(theme.secondaryText.opacity(0.18), lineWidth: 0.6))
+    }
+
+    /// Second line for a single-chapter run: the page being translated, or the
+    /// glossary phase when the pipeline is still preparing terms.
+    private var chapterActivityDetail: String? {
+        switch app.translation.activity {
+        case .readingForTerms, .resolvingTerms, .extractingTerms:
+            return "正在构建术语表"
+        case .translating:
+            let total = app.translation.translationPageCount
+            guard total > 0 else {
+                return app.translation.progressText.isEmpty ? nil : app.translation.progressText
+            }
+            return "第 \(max(1, app.translation.translationPage)) / \(total) 页"
+        case .preparingModel:
+            return "准备本地模型"
+        case .translatingTitle:
+            return "翻译标题"
+        default:
+            return app.translation.progressText.isEmpty ? nil : app.translation.progressText
+        }
     }
 
     /// Several chapters at once, started from the TOC drawer's selection.

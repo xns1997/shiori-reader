@@ -40,6 +40,10 @@ final class TranslationCoordinator {
     private(set) var activity: Activity = .idle
     private(set) var progress: Double = 0
     private(set) var progressText: String = ""
+    /// Page (chunk) currently being translated and the total for this chapter.
+    /// The reader capsule reports progress per page, not per chapter.
+    private(set) var translationPage = 0
+    private(set) var translationPageCount = 0
     private(set) var activityIsPrefetch = false
     /// True when the most recent failure came from speculative background work
     /// (a prefetch or a title), so the reader does not raise a red banner for it.
@@ -142,6 +146,8 @@ final class TranslationCoordinator {
         activity = .translating
         progress = 0
         progressText = "0 / \(chunks.count) 段"
+        translationPage = 0
+        translationPageCount = chunks.count
         var translatedByIndex: [Int: String] = [:]
 
         do {
@@ -186,6 +192,7 @@ final class TranslationCoordinator {
 
                 progress = Double(chunkIndex + 1) / Double(chunks.count)
                 progressText = "\(chunkIndex + 1) / \(chunks.count) 段"
+                translationPage = chunkIndex + 1
             }
 
             var translatedParagraphs: [TranslatedParagraph] = []
@@ -661,6 +668,8 @@ final class TranslationCoordinator {
             activity = .translating
             progress = 0.48
             progressText = "0 / \(unitsPlan.count) 页"
+            translationPage = 0
+            translationPageCount = unitsPlan.count
             var translatedByParagraph: [Int: String] = [:]
             var units: [TranslationUnit] = []
 
@@ -728,6 +737,7 @@ final class TranslationCoordinator {
                 ))
                 progress = 0.48 + 0.50 * (Double(unitIndex + 1) / Double(unitsPlan.count))
                 progressText = "翻译 \(unitIndex + 1) / \(unitsPlan.count) 页"
+                translationPage = unitIndex + 1
             }
 
             // Repair pass: pieces that never produced usable output (echo
