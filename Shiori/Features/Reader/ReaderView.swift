@@ -99,6 +99,23 @@ struct ReaderScreen: View {
 
     private var activePageCount: Int { pageCount }
 
+    /// The neighbouring chapters named by the edge-pull hint. Both are read
+    /// from the TOC so the hint can appear before the chapter is fetched.
+    private var previousEdgeTarget: ChapterEdgeTarget? {
+        edgeTarget(index: viewModel.previousChapterIndex, title: viewModel.previousChapterTitle)
+    }
+
+    private var nextEdgeTarget: ChapterEdgeTarget? {
+        edgeTarget(index: viewModel.nextChapterIndex, title: viewModel.nextChapterTitle)
+    }
+
+    private func edgeTarget(index: Int?, title: String?) -> ChapterEdgeTarget? {
+        guard let index else { return nil }
+        let original = title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let display = viewModel.displayChapterTitle(for: index, original: original)
+        return ChapterEdgeTarget(index: index, title: display.isEmpty ? nil : display)
+    }
+
     var body: some View {
         GeometryReader { proxy in
             readerCanvas(proxy: proxy)
@@ -399,7 +416,14 @@ struct ReaderScreen: View {
                 onRequestTranslation: { viewModel.requestTranslation() },
                 allowsTermSelection: canSelectTerm,
                 termMenuTitle: { termMenuTitle(for: $0) },
-                onTermSelection: handleTermSelection
+                onTermSelection: handleTermSelection,
+                hasPreviousChapter: viewModel.hasPreviousChapter,
+                hasNextChapter: viewModel.hasNextChapter,
+                previousChapter: previousEdgeTarget,
+                nextChapter: nextEdgeTarget,
+                onPreviousChapter: { advanceToPreviousChapter() },
+                onPreviousChapterStart: { advanceToPreviousChapter(atStart: true) },
+                onNextChapter: { advanceToNextChapter() }
             )
         } else {
             pagedLayer(metrics: metrics)
@@ -481,6 +505,11 @@ struct ReaderScreen: View {
             },
             onNextChapter: { advanceToNextChapter() },
             onPreviousChapter: { advanceToPreviousChapter() },
+            onPreviousChapterStart: { advanceToPreviousChapter(atStart: true) },
+            hasPreviousChapter: viewModel.hasPreviousChapter,
+            hasNextChapter: viewModel.hasNextChapter,
+            previousChapter: previousEdgeTarget,
+            nextChapter: nextEdgeTarget,
             allowsTermSelection: canSelectTerm,
             termMenuTitle: { termMenuTitle(for: $0) },
             onTermSelection: handleTermSelection,
@@ -1196,12 +1225,12 @@ struct ReaderScreen: View {
         Task { await viewModel.nextChapter() }
     }
 
-    private func advanceToPreviousChapter() {
+    private func advanceToPreviousChapter(atStart: Bool = false) {
         guard viewModel.hasPreviousChapter else { return }
         bridge = nil
         pageOffset = 0
         pendingBridgeOffsetChapter = nil
-        Task { await viewModel.previousChapter() }
+        Task { await viewModel.previousChapter(atStart: atStart) }
     }
 
     private func maybePreviewBridge(metrics: LayoutMetrics) {
@@ -1652,6 +1681,11 @@ private struct PagedReader: View {
     let onPageChanged: (Int, Int) -> Void
     let onNextChapter: () -> Void
     let onPreviousChapter: () -> Void
+    let onPreviousChapterStart: () -> Void
+    let hasPreviousChapter: Bool
+    let hasNextChapter: Bool
+    let previousChapter: ChapterEdgeTarget?
+    let nextChapter: ChapterEdgeTarget?
     let allowsTermSelection: Bool
     let termMenuTitle: (String) -> String
     let onTermSelection: (String) -> Void
@@ -1660,7 +1694,7 @@ private struct PagedReader: View {
 
     @State private var scrollID: Int?
     @State private var isProgrammatic = false
-    @State private var chapterEdgeArmed = true
+    @State private var edgePull = ChapterEdgePullModel()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var perSpread: Int { metrics.pagesPerSpread }
@@ -1700,11 +1734,26 @@ private struct PagedReader: View {
             .scrollTargetBehavior(.paging)
             .scrollPosition(id: $scrollID)
             .scrollIndicators(.hidden)
-            .scrollBounceBehavior(.basedOnSize)
-            .onScrollGeometryChange(for: CGFloat.self) { geometry in
-                geometry.contentOffset.x
-            } action: { _, offset in
-                handleChapterOverscroll(offset)
+            // Always bounce horizontally so a single-spread chapter can still
+            // be pulled toward its neighbours.
+            .scrollBounceBehavior(.always)
+            .modifier(
+                ChapterEdgePullBridge(
+                    model: edgePull,
+                    canGoPrevious: hasPreviousChapter,
+                    canGoNext: hasNextChapter,
+                    onPreviousLastPage: onPreviousChapter,
+                    onPreviousStart: onPreviousChapterStart,
+                    onNext: onNextChapter
+                )
+            )
+            .overlay {
+                ChapterEdgePullOverlay(
+                    model: edgePull,
+                    theme: typography.theme,
+                    previousChapter: previousChapter,
+                    nextChapter: nextChapter
+                )
             }
             .onAppear {
                 scrollID = currentSpread
@@ -1713,12 +1762,16 @@ private struct PagedReader: View {
                 }
             }
             .onChange(of: generation) { _, _ in
+                edgePull.reset()
                 scrollID = currentSpread
                 isProgrammatic = true
                 DispatchQueue.main.async {
                     proxy.scrollTo(currentSpread, anchor: .center)
                     DispatchQueue.main.async { isProgrammatic = false }
                 }
+            }
+            .onChange(of: chapterIndex) { _, _ in
+                edgePull.reset()
             }
             .onChange(of: pageIndex) { _, _ in
                 let target = currentSpread
@@ -1739,24 +1792,6 @@ private struct PagedReader: View {
                 pageIndex = newPageIndex
                 onPageChanged(newPageIndex, pages.count)
             }
-        }
-    }
-
-    private func handleChapterOverscroll(_ offset: CGFloat) {
-        guard chapterEdgeArmed, !isProgrammatic else { return }
-        let contentWidth = metrics.size.width * CGFloat(spreadCount)
-        let maximum = max(0, contentWidth - metrics.size.width)
-        if offset < -72, currentSpread == 0 {
-            chapterEdgeArmed = false
-            onPreviousChapter()
-        } else if offset > maximum + 72, currentSpread == spreadCount - 1 {
-            chapterEdgeArmed = false
-            onNextChapter()
-        } else {
-            return
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) {
-            chapterEdgeArmed = true
         }
     }
 
@@ -1995,10 +2030,18 @@ struct BilingualReadingView: View {
     let allowsTermSelection: Bool
     let termMenuTitle: (String) -> String
     let onTermSelection: (String) -> Void
+    let hasPreviousChapter: Bool
+    let hasNextChapter: Bool
+    let previousChapter: ChapterEdgeTarget?
+    let nextChapter: ChapterEdgeTarget?
+    let onPreviousChapter: () -> Void
+    let onPreviousChapterStart: () -> Void
+    let onNextChapter: () -> Void
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
 
     @State private var visiblePage: Int? = 0
+    @State private var edgePull = ChapterEdgePullModel()
 
     private var theme: ReaderTheme { typography.theme }
 
@@ -2037,7 +2080,27 @@ struct BilingualReadingView: View {
         .scrollTargetBehavior(.paging)
         .scrollPosition(id: $visiblePage)
         .scrollIndicators(.hidden)
-        .scrollBounceBehavior(.basedOnSize)
+        // The comparison view usually has as many pages as the chapter needs,
+        // but a one-page chapter must still be pullable toward its neighbours.
+        .scrollBounceBehavior(.always)
+        .modifier(
+            ChapterEdgePullBridge(
+                model: edgePull,
+                canGoPrevious: hasPreviousChapter,
+                canGoNext: hasNextChapter,
+                onPreviousLastPage: onPreviousChapter,
+                onPreviousStart: onPreviousChapterStart,
+                onNext: onNextChapter
+            )
+        )
+        .overlay {
+            ChapterEdgePullOverlay(
+                model: edgePull,
+                theme: theme,
+                previousChapter: previousChapter,
+                nextChapter: nextChapter
+            )
+        }
         .onAppear {
             visiblePage = clamped(pageIndex, count: pages.count)
         }
@@ -2056,8 +2119,12 @@ struct BilingualReadingView: View {
             }
         }
         .onChange(of: pages.count) { _, _ in
+            edgePull.reset()
             let target = clamped(pageIndex, count: pages.count)
             if visiblePage != target { visiblePage = target }
+        }
+        .onChange(of: chapter.index) { _, _ in
+            edgePull.reset()
         }
     }
 
@@ -2074,6 +2141,14 @@ struct BilingualReadingView: View {
             }
         }
         .scrollIndicators(.hidden)
+        #if os(macOS)
+        // The nested vertical scroll view consumes one direction of horizontal
+        // trackpad swipes before the pager sees it. Wide pages are paginated to
+        // fit, so trade their safety-net vertical scroll for reliable
+        // horizontal paging and the chapter-edge pull. The stacked narrow
+        // layout still needs to scroll: the translation can exceed the page.
+        .scrollDisabled(wide)
+        #endif
         .frame(width: size.width, height: size.height, alignment: .top)
     }
 

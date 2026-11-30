@@ -132,6 +132,12 @@ final class ReaderViewModel {
         return toc[position + 1].index
     }
 
+    var previousChapterIndex: Int? {
+        guard let position = toc.firstIndex(where: { $0.index == currentChapterIndex }),
+              position > 0 else { return nil }
+        return toc[position - 1].index
+    }
+
     var hasNextChapter: Bool {
         guard let position = toc.firstIndex(where: { $0.index == currentChapterIndex }) else { return false }
         return position + 1 < toc.count
@@ -151,6 +157,12 @@ final class ReaderViewModel {
         guard let position = toc.firstIndex(where: { $0.index == currentChapterIndex }),
               position + 1 < toc.count else { return nil }
         return toc[position + 1].title
+    }
+
+    var previousChapterTitle: String? {
+        guard let position = toc.firstIndex(where: { $0.index == currentChapterIndex }),
+              position > 0 else { return nil }
+        return toc[position - 1].title
     }
 
     var sourceText: String {
@@ -286,10 +298,13 @@ final class ReaderViewModel {
         await loadChapter(index: toc[position + 1].index, initialPage: 0)
     }
 
-    func previousChapter() async {
+    func previousChapter(atStart: Bool = false) async {
         guard let position = toc.firstIndex(where: { $0.index == currentChapterIndex }),
               position > 0 else { return }
-        await loadChapter(index: toc[position - 1].index, initialPage: Int.max)
+        await loadChapter(
+            index: toc[position - 1].index,
+            initialPage: atStart ? 0 : Int.max
+        )
     }
 
     func jump(to chapterIndex: Int) async {
