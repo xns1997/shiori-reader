@@ -13,8 +13,6 @@ struct NovelDetailView: View {
     @State private var expandedGroups: Set<String> = []
     @State private var tocQuery = ""
     @State private var loadToken = UUID()
-    @State private var cachedIndexes: Set<Int> = []
-    @State private var translatedChapterTitles: [Int: String] = [:]
     @State private var downloadProgress: (completed: Int, total: Int)?
     /// Per-book batch runs (cache / translate). Batch management only does whole
     /// books; these are the "do a slice of this one work" paths.
@@ -34,12 +32,28 @@ struct NovelDetailView: View {
     private var currentNovel: Novel { detail?.novel ?? novel }
     private var shelfBook: ShelfBook? { app.library.book(code: novel.code) }
 
+    /// Language the chapter list is currently labeled in. Cached and translated
+    /// marks both come from the shared store, the same one the reader's TOC uses.
+    private var translationLanguage: TranslationLanguage {
+        app.bookTranslationSettings.language(for: currentNovel.code)
+    }
+
+    private func translatedChapterTitle(_ index: Int) -> String? {
+        app.chapterStatus.translatedTitle(
+            index,
+            book: currentNovel.code,
+            language: translationLanguage
+        )
+    }
+
     private var targetLanguageBinding: Binding<TranslationLanguage> {
         Binding(
             get: { app.bookTranslationSettings.language(for: currentNovel.code) },
-            set: {
-                app.bookTranslationSettings.set($0, for: currentNovel.code)
-                Task { await refreshTitleTranslations() }
+            set: { language in
+                app.bookTranslationSettings.set(language, for: currentNovel.code)
+                Task {
+                    await app.chapterStatus.load(book: currentNovel.code, language: language)
+                }
             }
         )
     }
@@ -139,8 +153,8 @@ struct NovelDetailView: View {
                 NovelTOCPage(
                     groups: detail.groups,
                     currentChapterIndex: currentChapterIndex,
-                    cachedIndexes: cachedIndexes,
-                    translatedTitles: translatedChapterTitles
+                    bookCode: detail.novel.code,
+                    language: translationLanguage
                 ) { index in
                     showExpandedTOC = false
                     Task { @MainActor in
@@ -172,13 +186,10 @@ struct NovelDetailView: View {
             #endif
         }
         .onAppear {
-            Task { await refreshTitleTranslations() }
             Task { await refreshInterruptedTranslations() }
-            // Reading caches chapters; coming back from the reader must update the
-            // "缓存 N / M 话" subtitle and the per-row download icons.
-            Task {
-                cachedIndexes = Set(await app.chapterCache.cachedIndexes(code: currentNovel.code))
-            }
+            // Reading caches chapters and translating adds translations; the shared
+            // store is what keeps this page's TOC in step with the reader's.
+            Task { await refreshChapterStatus() }
         }
         .onDisappear {
             downloadTask?.cancel()
@@ -207,10 +218,12 @@ struct NovelDetailView: View {
         }
         .onChange(of: bookOps.finishedRuns) { _, _ in
             chapterSelection.clear()
-            Task { await refreshTitleTranslations() }
             Task { await refreshInterruptedTranslations() }
+            // A run can also let LRU trimming evict older automatic cache entries,
+            // so re-read the cached set once it settles instead of only adding to it.
             Task {
-                cachedIndexes = Set(await app.chapterCache.cachedIndexes(code: currentNovel.code))
+                await refreshChapterStatus()
+                await app.chapterStatus.reloadCachedIndexes(book: currentNovel.code)
             }
         }
         .alert("缓存全本？", isPresented: $showDownloadConfirmation) {
@@ -527,7 +540,7 @@ struct NovelDetailView: View {
                     quickAction(
                         symbol: "arrow.down.to.line",
                         title: downloadProgress == nil ? "缓存全本" : "缓存中",
-                        subtitle: "\(cachedIndexes.count) / \(detail.toc.count) 话"
+                        subtitle: "\(app.chapterStatus.cachedCount(book: detail.novel.code)) / \(detail.toc.count) 话"
                     ) {
                         showDownloadConfirmation = true
                     }
@@ -973,11 +986,11 @@ struct NovelDetailView: View {
             } label: {
                 HStack(spacing: 6) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(translatedChapterTitles[chapter.index] ?? chapter.title)
+                        Text(translatedChapterTitle(chapter.index) ?? chapter.title)
                             .font(.system(size: 13))
                             .foregroundStyle(chapter.index == currentChapterIndex ? Palette.vermilion : Palette.ink)
                             .lineLimit(1)
-                        if let translated = translatedChapterTitles[chapter.index],
+                        if let translated = translatedChapterTitle(chapter.index),
                            translated != chapter.title {
                             Text(chapter.title)
                                 .font(.system(size: 10.5))
@@ -986,11 +999,14 @@ struct NovelDetailView: View {
                         }
                     }
                     Spacer()
-                    if cachedIndexes.contains(chapter.index) {
-                        Image(systemName: "arrow.down.circle.fill")
-                            .font(.system(size: 11))
-                            .foregroundStyle(Palette.moss.opacity(0.8))
-                    }
+                    ChapterStatusBadges(
+                        isTranslated: app.chapterStatus.isTranslated(
+                            chapter.index,
+                            book: currentNovel.code,
+                            language: translationLanguage
+                        ),
+                        isCached: app.chapterStatus.isCached(chapter.index, book: currentNovel.code)
+                    )
                     if chapter.index == currentChapterIndex {
                         Text("读到这里")
                             .font(.system(size: 11, weight: .semibold))
@@ -1041,7 +1057,7 @@ struct NovelDetailView: View {
             let chapters = group.chapters.filter {
                 $0.title.localizedCaseInsensitiveContains(trimmed)
                     || String($0.index) == trimmed
-                    || (translatedChapterTitles[$0.index]?
+                    || (translatedChapterTitle($0.index)?
                         .localizedCaseInsensitiveContains(trimmed) ?? false)
             }
             return chapters.isEmpty ? nil : ChapterGroup(title: group.title, chapters: chapters)
@@ -1097,15 +1113,11 @@ struct NovelDetailView: View {
 
     // MARK: Data
 
-    private func refreshTitleTranslations() async {
-        let code = currentNovel.code
-        let language = app.bookTranslationSettings.language(for: code)
-        let titles = await app.translationStore.translatedTitles(code: code, language: language)
-        // Also guard the language: a slower response for the previous language
-        // used to win and leave the TOC showing 简体 titles for a 繁體 book.
-        guard currentNovel.code == code,
-              language == app.bookTranslationSettings.language(for: code) else { return }
-        translatedChapterTitles = titles
+    private func refreshChapterStatus() async {
+        await app.chapterStatus.load(
+            book: currentNovel.code,
+            language: translationLanguage
+        )
     }
 
     private func load(refresh: Bool = false) async {
@@ -1120,8 +1132,10 @@ struct NovelDetailView: View {
             guard loadToken == token else { return }
             detail = loaded
             app.library.updateNovel(loaded.novel)
-            cachedIndexes = Set(await app.chapterCache.cachedIndexes(code: loaded.novel.code))
-            await refreshTitleTranslations()
+            await app.chapterStatus.load(
+                book: loaded.novel.code,
+                language: app.bookTranslationSettings.language(for: loaded.novel.code)
+            )
             guard loadToken == token else { return }
             if expandedGroups.isEmpty {
                 let currentGroup = loaded.chapter(at: currentChapterIndex)?.group
@@ -1268,12 +1282,12 @@ struct NovelDetailView: View {
                     indexes: cached.intersection(requested)
                 )
                 await app.chapterCache.trimAutomaticCache()
-                cachedIndexes = cached
+                await app.chapterStatus.reloadCachedIndexes(book: detail.novel.code)
                 if failures == 0 {
                     app.showToast("已离线保存《\(detail.novel.title)》", symbol: "arrow.down.circle.fill")
                 }
             } else {
-                cachedIndexes = cached
+                await app.chapterStatus.reloadCachedIndexes(book: detail.novel.code)
                 // A cancelled download used to vanish without a word, so the user
                 // could not tell whether 12 or 120 chapters were saved.
                 app.showToast(

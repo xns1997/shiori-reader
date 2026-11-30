@@ -15,6 +15,9 @@ final class AppEnvironment {
     let web: SyosetuWebClient
     let chapterCache: ChapterCache
     let translationStore: TranslationStore
+    /// One shared answer to "is this chapter cached / translated?", read by both
+    /// the work page TOC and the reader's TOC drawer.
+    let chapterStatus: ChapterStatusStore
     let repository: NovelRepository
     let library: LibraryStore
     let glossary: GlossaryStore
@@ -39,7 +42,13 @@ final class AppEnvironment {
         self.web = web
         self.chapterCache = cache
         self.translationStore = translations
-        self.repository = NovelRepository(api: api, web: web, cache: cache)
+        self.chapterStatus = ChapterStatusStore(cache: cache, translations: translations)
+        self.repository = NovelRepository(
+            api: api,
+            web: web,
+            cache: cache,
+            status: chapterStatus
+        )
         self.library = LibraryStore()
         self.glossary = GlossaryStore()
         self.bookTranslationSettings = BookTranslationSettings()

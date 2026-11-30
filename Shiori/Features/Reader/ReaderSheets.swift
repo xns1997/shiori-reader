@@ -108,6 +108,15 @@ struct ReaderTOCDrawer: View {
         .onChange(of: operations.finishedRuns) { _, _ in
             selection.clear()
         }
+        .task {
+            // Cached / translated marks come from the shared status store so a
+            // chapter translated in the reader or cached by a prefetch shows up
+            // here without waiting for a reload.
+            await app.chapterStatus.load(
+                book: viewModel.novel.code,
+                language: viewModel.translationLanguage
+            )
+        }
     }
 
     private var header: some View {
@@ -330,6 +339,18 @@ struct ReaderTOCDrawer: View {
         return (translated, chapter.title)
     }
 
+    private func isCached(_ index: Int) -> Bool {
+        app.chapterStatus.isCached(index, book: viewModel.novel.code)
+    }
+
+    private func isTranslated(_ index: Int) -> Bool {
+        app.chapterStatus.isTranslated(
+            index,
+            book: viewModel.novel.code,
+            language: viewModel.translationLanguage
+        )
+    }
+
     private func chapterRow(_ chapter: TOCChapter) -> some View {
         Button {
             if isSelecting {
@@ -371,6 +392,10 @@ struct ReaderTOCDrawer: View {
                     }
                 }
                 Spacer(minLength: 4)
+                ChapterStatusBadges(
+                    isTranslated: isTranslated(chapter.index),
+                    isCached: isCached(chapter.index)
+                )
                 if chapter.index == viewModel.currentChapterIndex {
                     Text("读到这里")
                         .font(.system(size: 11, weight: .semibold))

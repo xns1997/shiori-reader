@@ -4,16 +4,20 @@ actor NovelRepository {
     private let api: NarouAPIClient
     private let web: SyosetuWebClient
     private let cache: ChapterCache
+    /// Fed after every successful chapter save so the shared TOC status (work
+    /// page and reader drawer) updates while the chapter is still in hand.
+    private let status: ChapterStatusStore
     private var memory: [String: NovelDetail] = [:]
     /// Chapter fetches are shared by key. Without this, a prefetch for the next
     /// chapter and the reader's own "next chapter" tap both missed the cache and
     /// requested the same page twice.
     private var inFlightChapters: [String: Task<Chapter, Error>] = [:]
 
-    init(api: NarouAPIClient, web: SyosetuWebClient, cache: ChapterCache) {
+    init(api: NarouAPIClient, web: SyosetuWebClient, cache: ChapterCache, status: ChapterStatusStore) {
         self.api = api
         self.web = web
         self.cache = cache
+        self.status = status
     }
 
     private nonisolated static func report(_ error: Error, context: String) {
@@ -119,6 +123,7 @@ actor NovelRepository {
         let chapter = try await task.value
         do {
             try await cache.save(chapter)
+            await status.noteCached(book: chapter.novelCode, index: chapter.index)
         } catch {
             Self.report(error, context: "章节缓存保存失败（仍可继续阅读）")
         }

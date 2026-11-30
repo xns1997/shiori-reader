@@ -6,10 +6,11 @@ import SwiftUI
 struct NovelTOCPage: View {
     let groups: [ChapterGroup]
     let currentChapterIndex: Int
-    let cachedIndexes: Set<Int>
-    let translatedTitles: [Int: String]
+    let bookCode: String
+    let language: TranslationLanguage
     let onSelect: (Int) -> Void
 
+    @Environment(AppEnvironment.self) private var app
     @State private var query = ""
     @State private var availableWidth: CGFloat = 400
 
@@ -20,7 +21,7 @@ struct NovelTOCPage: View {
             let chapters = group.chapters.filter {
                 $0.title.localizedCaseInsensitiveContains(trimmed)
                     || String($0.index) == trimmed
-                    || (translatedTitles[$0.index]?
+                    || (translatedTitle($0.index)?
                         .localizedCaseInsensitiveContains(trimmed) ?? false)
             }
             return chapters.isEmpty ? nil : ChapterGroup(title: group.title, chapters: chapters)
@@ -87,11 +88,18 @@ struct NovelTOCPage: View {
         } action: { width in
             availableWidth = width
         }
+        .task {
+            await app.chapterStatus.load(book: bookCode, language: language)
+        }
         .navigationTitle("目录")
         #if os(iOS)
         .inlineNavigationTitle()
         .toolbar(.visible, for: .navigationBar)
         #endif
+    }
+
+    private func translatedTitle(_ index: Int) -> String? {
+        app.chapterStatus.translatedTitle(index, book: bookCode, language: language)
     }
 
     private func chapterRow(_ chapter: TOCChapter) -> some View {
@@ -105,11 +113,11 @@ struct NovelTOCPage: View {
                     .frame(width: 39, alignment: .trailing)
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(translatedTitles[chapter.index] ?? chapter.title)
+                    Text(translatedTitle(chapter.index) ?? chapter.title)
                         .font(.system(size: 14.5))
                         .foregroundStyle(chapter.index == currentChapterIndex ? Palette.vermilion : Palette.ink)
                         .lineLimit(2)
-                    if let translated = translatedTitles[chapter.index],
+                    if let translated = translatedTitle(chapter.index),
                        translated != chapter.title {
                         Text(chapter.title)
                             .font(.system(size: 11))
@@ -119,11 +127,14 @@ struct NovelTOCPage: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
 
-                if cachedIndexes.contains(chapter.index) {
-                    Image(systemName: "arrow.down.circle.fill")
-                        .font(.system(size: 11))
-                        .foregroundStyle(Palette.moss.opacity(0.8))
-                }
+                ChapterStatusBadges(
+                    isTranslated: app.chapterStatus.isTranslated(
+                        chapter.index,
+                        book: bookCode,
+                        language: language
+                    ),
+                    isCached: app.chapterStatus.isCached(chapter.index, book: bookCode)
+                )
                 if chapter.index == currentChapterIndex, availableWidth >= 360 {
                     Text("读到这里")
                         .font(.system(size: 11, weight: .semibold))

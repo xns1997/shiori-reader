@@ -538,6 +538,7 @@ struct DataManagementView: View {
                 await attempt { try await app.chapterCache.removeBook(code: book.code) }
                 await attempt { try await app.chapterCache.removeTOC(code: book.code) }
                 await attempt { try app.glossary.removePrivateGlossary(code: book.code) }
+                app.chapterStatus.forget(book: book.code)
                 app.removeFromShelf(code: book.code)
                 if let failure {
                     AppErrorReporter.shared.report(
@@ -549,12 +550,15 @@ struct DataManagementView: View {
                 }
             case .bookTranslations(let book):
                 try await app.translationStore.removeBook(code: book.code)
+                app.chapterStatus.forget(book: book.code)
                 app.showToast("已删除《\(book.title)》的译文", symbol: "character.bubble")
             case .chapter(let book, let chapter):
                 try await app.translationStore.remove(code: book.code, index: chapter.index)
+                app.chapterStatus.forget(book: book.code)
                 app.showToast("已删除第 \(chapter.index) 话译文", symbol: "character.bubble")
             case .chapters(let book):
                 try await app.chapterCache.removeBook(code: book.code)
+                app.chapterStatus.forget(book: book.code)
                 app.showToast("已清除《\(book.title)》章节缓存", symbol: "trash")
             case .toc(let book):
                 try await app.chapterCache.removeTOC(code: book.code)
@@ -564,6 +568,7 @@ struct DataManagementView: View {
                 app.showToast("已删除《\(book.title)》私有术语", symbol: "trash")
             case .allTranslations:
                 try await app.translationStore.removeAll()
+                app.chapterStatus.forgetAll()
                 app.showToast("已删除全部译文", symbol: "trash")
             }
         } catch {

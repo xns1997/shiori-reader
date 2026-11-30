@@ -64,6 +64,7 @@ struct SettingsView: View {
                     do {
                         try await app.chapterCache.removeAll()
                         try await app.chapterCache.clearTOC()
+                        app.chapterStatus.forgetAll()
                         app.showToast("章节缓存已清除", symbol: "trash")
                     } catch {
                         AppErrorReporter.shared.report(error, context: "章节缓存清理失败")
@@ -82,6 +83,7 @@ struct SettingsView: View {
                 Task {
                     do {
                         try await app.translationStore.removeAll()
+                        app.chapterStatus.forgetAll()
                         app.showToast("译文缓存已清除", symbol: "character.bubble")
                     } catch {
                         AppErrorReporter.shared.report(error, context: "翻译缓存清理失败")

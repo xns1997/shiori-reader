@@ -52,6 +52,7 @@ struct LibraryManagementView: View {
                     do {
                         try await app.chapterCache.removeAll()
                         try await app.chapterCache.clearTOC()
+                        app.chapterStatus.forgetAll()
                         statsRefreshID = UUID()
                         app.showToast("章节缓存已清除", symbol: "trash")
                     } catch {
@@ -68,6 +69,7 @@ struct LibraryManagementView: View {
                 Task {
                     do {
                         try await app.translationStore.removeAll()
+                        app.chapterStatus.forgetAll()
                         statsRefreshID = UUID()
                         app.showToast("译文缓存已清除", symbol: "character.bubble")
                     } catch {
@@ -106,6 +108,7 @@ struct LibraryManagementView: View {
                         do {
                             try await app.chapterCache.removeBook(code: code)
                             try await app.translationStore.removeBook(code: code)
+                            app.chapterStatus.forget(book: code)
                             statsRefreshID = UUID()
                             app.showToast("《\(title)》的缓存已清除", symbol: "trash")
                         } catch {

@@ -214,6 +214,9 @@ final class BatchLibraryOperations {
 
         if !Task.isCancelled {
             await app.chapterCache.trimAutomaticCache()
+            for book in books {
+                await app.chapterStatus.reloadCachedIndexes(book: book.novel.code)
+            }
         }
         await app.chapterCache.endBulkCaching()
 
@@ -378,6 +381,12 @@ final class BatchLibraryOperations {
                             modelName: modelName
                         )
                         try await app.translationStore.save(result)
+                        app.chapterStatus.noteTranslationSaved(
+                            book: book.novel.code,
+                            index: result.chapterIndex,
+                            language: language,
+                            title: result.translatedTitle
+                        )
                         translated += 1
                         consecutiveFailures = 0
                     } catch {
@@ -619,6 +628,7 @@ final class BatchLibraryOperations {
                 indexes: existing.intersection(requested)
             )
             await app.chapterCache.trimAutomaticCache()
+            await app.chapterStatus.reloadCachedIndexes(book: book.novel.code)
         }
         await app.chapterCache.endBulkCaching()
 
@@ -713,6 +723,12 @@ final class BatchLibraryOperations {
                         modelName: modelName
                     )
                     try await app.translationStore.save(result)
+                    app.chapterStatus.noteTranslationSaved(
+                        book: book.novel.code,
+                        index: result.chapterIndex,
+                        language: language,
+                        title: result.translatedTitle
+                    )
                     translated += 1
                     consecutiveFailures = 0
                 }
@@ -798,6 +814,7 @@ final class BatchLibraryOperations {
                     failures += 1
                     failedBooks.append(book.novel.title)
                 } else {
+                    app.chapterStatus.forget(book: book.novel.code)
                     cleared += 1
                 }
                 self.advanceProgress()

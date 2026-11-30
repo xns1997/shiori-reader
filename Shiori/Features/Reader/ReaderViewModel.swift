@@ -27,9 +27,6 @@ final class ReaderViewModel {
     private(set) var prefetchTarget: Int?
     /// Whether the next chapter already has a cached translation.
     private(set) var nextChapterHasTranslation = false
-    /// Cached chapter-title translations for the current language, keyed by
-    /// chapter index. The TOC uses this instead of loading every full document.
-    private(set) var translatedChapterTitles: [Int: String] = [:]
 
     var readingMode: ReadingMode
     var translationLanguage: TranslationLanguage
@@ -100,8 +97,11 @@ final class ReaderViewModel {
            !title.isEmpty {
             return title
         }
-        let title = translatedChapterTitles[index]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return title.isEmpty ? nil : title
+        return app.chapterStatus.translatedTitle(
+            index,
+            book: novel.code,
+            language: translationLanguage
+        )
     }
 
     func displayChapterTitle(for index: Int, original: String) -> String {
@@ -199,7 +199,7 @@ final class ReaderViewModel {
             }
             desiredInitialPage = request.pageIndex
             await loadChapter(index: currentChapterIndex, initialPage: request.pageIndex, isInitial: true)
-            Task { await refreshTranslatedChapterTitles() }
+            Task { await app.chapterStatus.load(book: novel.code, language: translationLanguage) }
         } catch {
             errorMessage = error.localizedDescription
             isLoading = false
@@ -339,6 +339,12 @@ final class ReaderViewModel {
             )
             do {
                 try await app.translationStore.save(result)
+                app.chapterStatus.noteTranslationSaved(
+                    book: novel.code,
+                    index: result.chapterIndex,
+                    language: language,
+                    title: result.translatedTitle
+                )
             } catch {
                 AppErrorReporter.shared.report(
                     error,
@@ -348,6 +354,12 @@ final class ReaderViewModel {
                         Task {
                             do {
                                 try await self.app.translationStore.save(result)
+                                self.app.chapterStatus.noteTranslationSaved(
+                                    book: result.novelCode,
+                                    index: result.chapterIndex,
+                                    language: result.language,
+                                    title: result.translatedTitle
+                                )
                             } catch {
                                 AppErrorReporter.shared.report(error, context: "译文缓存重试保存失败")
                             }
@@ -358,9 +370,6 @@ final class ReaderViewModel {
             if currentChapterIndex == targetChapter {
                 translation = result
                 translationIsStale = false
-            }
-            if let translatedTitle = result.translatedTitle, !translatedTitle.isEmpty {
-                translatedChapterTitles[targetChapter] = translatedTitle
             }
             await app.ensureTranslatedNovelTitle(
                 for: novel,
@@ -445,6 +454,12 @@ final class ReaderViewModel {
                     code: novel.code, index: next.index, language: language
                 )
                 if cached != nil {
+                    self.app.chapterStatus.noteTranslationSaved(
+                        book: novel.code,
+                        index: next.index,
+                        language: language,
+                        title: cached?.translatedTitle
+                    )
                     self.prefetchedThisSession.insert(next.index)
                     await self.refreshNextChapterTranslationState()
                     return
@@ -467,9 +482,12 @@ final class ReaderViewModel {
                     isPrefetch: true
                 )
                 try await self.app.translationStore.save(result)
-                if let translatedTitle = result.translatedTitle, !translatedTitle.isEmpty {
-                    self.translatedChapterTitles[next.index] = translatedTitle
-                }
+                self.app.chapterStatus.noteTranslationSaved(
+                    book: novel.code,
+                    index: result.chapterIndex,
+                    language: language,
+                    title: result.translatedTitle
+                )
                 await self.app.ensureTranslatedNovelTitle(
                     for: novel,
                     language: language,
@@ -539,15 +557,21 @@ final class ReaderViewModel {
 
     func deleteTranslation() {
         guard translation != nil else { return }
+        let index = currentChapterIndex
+        let language = translationLanguage
         Task {
             do {
                 try await app.translationStore.remove(
                     code: novel.code,
-                    index: currentChapterIndex,
-                    language: translationLanguage
+                    index: index,
+                    language: language
+                )
+                app.chapterStatus.noteTranslationRemoved(
+                    book: novel.code,
+                    index: index,
+                    language: language
                 )
                 translation = nil
-                translatedChapterTitles.removeValue(forKey: currentChapterIndex)
                 translationIsStale = false
                 if readingMode != .original { readingMode = .original }
                 app.showToast("已清除本章译文", symbol: "trash")
@@ -583,20 +607,18 @@ final class ReaderViewModel {
             language: translationLanguage
         )
         translation = cached
-        if let title = cached?.translatedTitle, !title.isEmpty {
-            translatedChapterTitles[chapter.index] = title
+        if let cached {
+            app.chapterStatus.noteTranslationSaved(
+                book: novel.code,
+                index: chapter.index,
+                language: translationLanguage,
+                title: cached.translatedTitle
+            )
         }
         translationIsStale = cached?.isStale(
             sourceText: chapter.plainText,
             glossary: app.glossary.glossaryMap(for: novel.code)
         ) ?? false
-    }
-
-    private func refreshTranslatedChapterTitles() async {
-        translatedChapterTitles = await app.translationStore.translatedTitles(
-            code: novel.code,
-            language: translationLanguage
-        )
     }
 
     func finish() {
