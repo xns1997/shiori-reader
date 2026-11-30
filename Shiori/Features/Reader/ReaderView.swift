@@ -47,6 +47,8 @@ struct ReaderScreen: View {
     @State private var showTOCPage = false
     @State private var pendingReadingMode: ReadingMode?
     @State private var showEndCard = false
+    @State private var chapterTurn: ChapterTurn?
+    @State private var chapterTurnToken = UUID()
     @State private var glossaryEditorRequest: ReaderGlossaryEditorRequest?
     @State private var lastTextInteraction = Date.distantPast
     /// Failures raised while the reader is on screen. The root alert cannot
@@ -98,23 +100,6 @@ struct ReaderScreen: View {
     private var activePageIndex: Int { pageIndex }
 
     private var activePageCount: Int { pageCount }
-
-    /// The neighbouring chapters named by the edge-pull hint. Both are read
-    /// from the TOC so the hint can appear before the chapter is fetched.
-    private var previousEdgeTarget: ChapterEdgeTarget? {
-        edgeTarget(index: viewModel.previousChapterIndex, title: viewModel.previousChapterTitle)
-    }
-
-    private var nextEdgeTarget: ChapterEdgeTarget? {
-        edgeTarget(index: viewModel.nextChapterIndex, title: viewModel.nextChapterTitle)
-    }
-
-    private func edgeTarget(index: Int?, title: String?) -> ChapterEdgeTarget? {
-        guard let index else { return nil }
-        let original = title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let display = viewModel.displayChapterTitle(for: index, original: original)
-        return ChapterEdgeTarget(index: index, title: display.isEmpty ? nil : display)
-    }
 
     var body: some View {
         GeometryReader { proxy in
@@ -242,6 +227,13 @@ struct ReaderScreen: View {
             }
 
             readerOverlays(metrics: metrics)
+
+            if let turn = chapterTurn {
+                ChapterTurnCurtain(theme: theme, targetChapter: turn.targetChapter)
+                    .transition(chapterTurnTransition(for: turn.direction))
+                    .zIndex(25)
+                    .allowsHitTesting(true)
+            }
 
             // A separate child keeps this already-huge body expression
             // type-checkable. The reader is a separate presentation, so the
@@ -389,6 +381,13 @@ struct ReaderScreen: View {
         .onChange(of: showEndCard) { _, shown in
             keyboardFocused = !shown
         }
+        .onChange(of: lastRenderedChapter) { _, rendered in
+            chapterPageReady(rendered)
+        }
+        .onChange(of: viewModel.errorMessage) { _, message in
+            guard message != nil else { return }
+            finishChapterTurnNow()
+        }
         .modifier(ReaderFailureClaim(failure: $actionFailure))
         .onDisappear { handleDisappear() }
     }
@@ -419,8 +418,8 @@ struct ReaderScreen: View {
                 onTermSelection: handleTermSelection,
                 hasPreviousChapter: viewModel.hasPreviousChapter,
                 hasNextChapter: viewModel.hasNextChapter,
-                previousChapter: previousEdgeTarget,
-                nextChapter: nextEdgeTarget,
+                previousChapterIndex: viewModel.previousChapterIndex,
+                nextChapterIndex: viewModel.nextChapterIndex,
                 onPreviousChapter: { advanceToPreviousChapter() },
                 onPreviousChapterStart: { advanceToPreviousChapter(atStart: true) },
                 onNextChapter: { advanceToNextChapter() }
@@ -508,8 +507,8 @@ struct ReaderScreen: View {
             onPreviousChapterStart: { advanceToPreviousChapter(atStart: true) },
             hasPreviousChapter: viewModel.hasPreviousChapter,
             hasNextChapter: viewModel.hasNextChapter,
-            previousChapter: previousEdgeTarget,
-            nextChapter: nextEdgeTarget,
+            previousChapterIndex: viewModel.previousChapterIndex,
+            nextChapterIndex: viewModel.nextChapterIndex,
             allowsTermSelection: canSelectTerm,
             termMenuTitle: { termMenuTitle(for: $0) },
             onTermSelection: handleTermSelection,
@@ -1128,6 +1127,7 @@ struct ReaderScreen: View {
     }
 
     private func turnPage(forward: Bool) {
+        guard chapterTurn == nil else { return }
         if let bridge {
             if forward {
                 commitBridge(bridge)
@@ -1183,6 +1183,7 @@ struct ReaderScreen: View {
     }
 
     private func advanceToNextChapter() {
+        guard chapterTurn == nil else { return }
         if let bridge {
             commitBridge(bridge)
             return
@@ -1216,6 +1217,7 @@ struct ReaderScreen: View {
             }
             return
         }
+        beginChapterTurn(direction: .next, target: viewModel.nextChapterIndex)
         bridge = nil
         pageOffset = 0
         pendingBridgeOffsetChapter = nil
@@ -1226,7 +1228,9 @@ struct ReaderScreen: View {
     }
 
     private func advanceToPreviousChapter(atStart: Bool = false) {
+        guard chapterTurn == nil else { return }
         guard viewModel.hasPreviousChapter else { return }
+        beginChapterTurn(direction: .previous, target: viewModel.previousChapterIndex)
         bridge = nil
         pageOffset = 0
         pendingBridgeOffsetChapter = nil
@@ -1383,6 +1387,60 @@ struct ReaderScreen: View {
         }
         pageOffset = 0
         pendingBridgeOffsetChapter = nil
+    }
+
+    // MARK: Chapter turn
+
+    private func beginChapterTurn(direction: ChapterTurnDirection, target: Int?) {
+        guard let target else { return }
+        let token = UUID()
+        chapterTurnToken = token
+        withAnimation(
+            reduceMotion ? .easeOut(duration: 0.2) : .spring(response: 0.32, dampingFraction: 0.9)
+        ) {
+            chapterTurn = ChapterTurn(
+                direction: direction,
+                targetChapter: target,
+                startedAt: Date()
+            )
+        }
+        // Safety net: a chapter that never paginates must not leave the reader
+        // under a permanent sheet of paper.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
+            guard chapterTurnToken == token, chapterTurn?.targetChapter == target else { return }
+            finishChapterTurnNow()
+        }
+    }
+
+    private func chapterPageReady(_ rendered: Int?) {
+        guard let turn = chapterTurn,
+              rendered == turn.targetChapter,
+              !viewModel.isLoading else { return }
+        let elapsed = Date().timeIntervalSince(turn.startedAt)
+        let delay = max(0, 0.3 - elapsed)
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+            guard chapterTurn?.targetChapter == turn.targetChapter else { return }
+            finishChapterTurnNow()
+        }
+    }
+
+    private func finishChapterTurnNow() {
+        guard chapterTurn != nil else { return }
+        withAnimation(
+            reduceMotion ? .easeOut(duration: 0.2) : .spring(response: 0.36, dampingFraction: 0.9)
+        ) {
+            chapterTurn = nil
+        }
+    }
+
+    private func chapterTurnTransition(for direction: ChapterTurnDirection) -> AnyTransition {
+        guard !reduceMotion else { return .opacity }
+        switch direction {
+        case .next:
+            return .asymmetric(insertion: .move(edge: .trailing), removal: .move(edge: .leading))
+        case .previous:
+            return .asymmetric(insertion: .move(edge: .leading), removal: .move(edge: .trailing))
+        }
     }
 
     private var translationErrorMessage: String? {
@@ -1684,8 +1742,8 @@ private struct PagedReader: View {
     let onPreviousChapterStart: () -> Void
     let hasPreviousChapter: Bool
     let hasNextChapter: Bool
-    let previousChapter: ChapterEdgeTarget?
-    let nextChapter: ChapterEdgeTarget?
+    let previousChapterIndex: Int?
+    let nextChapterIndex: Int?
     let allowsTermSelection: Bool
     let termMenuTitle: (String) -> String
     let onTermSelection: (String) -> Void
@@ -1751,8 +1809,8 @@ private struct PagedReader: View {
                 ChapterEdgePullOverlay(
                     model: edgePull,
                     theme: typography.theme,
-                    previousChapter: previousChapter,
-                    nextChapter: nextChapter
+                    previousChapterIndex: previousChapterIndex,
+                    nextChapterIndex: nextChapterIndex
                 )
             }
             .onAppear {
@@ -2032,8 +2090,8 @@ struct BilingualReadingView: View {
     let onTermSelection: (String) -> Void
     let hasPreviousChapter: Bool
     let hasNextChapter: Bool
-    let previousChapter: ChapterEdgeTarget?
-    let nextChapter: ChapterEdgeTarget?
+    let previousChapterIndex: Int?
+    let nextChapterIndex: Int?
     let onPreviousChapter: () -> Void
     let onPreviousChapterStart: () -> Void
     let onNextChapter: () -> Void
@@ -2097,8 +2155,8 @@ struct BilingualReadingView: View {
             ChapterEdgePullOverlay(
                 model: edgePull,
                 theme: theme,
-                previousChapter: previousChapter,
-                nextChapter: nextChapter
+                previousChapterIndex: previousChapterIndex,
+                nextChapterIndex: nextChapterIndex
             )
         }
         .onAppear {

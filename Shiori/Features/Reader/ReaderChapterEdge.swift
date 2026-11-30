@@ -26,12 +26,6 @@ enum ChapterEdgeIntent: Equatable {
     case nextChapter
 }
 
-/// A chapter shown by the pull indicator.
-struct ChapterEdgeTarget: Equatable {
-    var index: Int
-    var title: String?
-}
-
 /// The pager geometry the pull model needs, kept small so SwiftUI only
 /// invalidates the overlay when the scroll position actually moves.
 ///
@@ -332,13 +326,14 @@ struct ChapterEdgePullBridge: ViewModifier {
     }
 }
 
-/// The floating chapter hint that follows a pull. It is intentionally read-only
-/// and non-hit-testable: the gesture belongs to the scroll view underneath.
+/// A compact chevron that follows a chapter-edge pull. A circle is enough:
+/// the chapter transition itself carries the page-turn animation, so the old
+/// text capsule would only cover the text the reader is trying to read.
 struct ChapterEdgePullOverlay: View {
     let model: ChapterEdgePullModel
     let theme: ReaderTheme
-    let previousChapter: ChapterEdgeTarget?
-    let nextChapter: ChapterEdgeTarget?
+    let previousChapterIndex: Int?
+    let nextChapterIndex: Int?
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -349,12 +344,14 @@ struct ChapterEdgePullOverlay: View {
                 indicator(direction)
                     .frame(
                         maxWidth: .infinity,
+                        maxHeight: .infinity,
                         alignment: direction == .previous ? .leading : .trailing
                     )
+                    .padding(.horizontal, 20)
                     .opacity(visibility)
                     .offset(x: reduceMotion
                         ? 0
-                        : (1 - visibility) * (direction == .previous ? -56 : 56))
+                        : (1 - visibility) * (direction == .previous ? -48 : 48))
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -380,119 +377,49 @@ struct ChapterEdgePullOverlay: View {
             startPoint: .leading,
             endPoint: .trailing
         )
-        .frame(width: 170)
+        .frame(width: 150)
         .frame(maxWidth: .infinity, alignment: direction == .previous ? .leading : .trailing)
     }
 
     private func indicator(_ direction: ChapterEdgeDirection) -> some View {
         let isPrevious = direction == .previous
-        let target = isPrevious ? previousChapter : nextChapter
         let available = model.isAvailable
-        return HStack(spacing: 10) {
-            if isPrevious {
-                badge(isPrevious: true, available: available)
-            }
-            textStack(isPrevious: isPrevious, available: available, target: target)
-            if !isPrevious {
-                badge(isPrevious: false, available: available)
-            }
+        let index = isPrevious ? previousChapterIndex : nextChapterIndex
+        return VStack(spacing: 8) {
+            badge(isPrevious: isPrevious, available: available)
+            Text(caption(isPrevious: isPrevious, available: available, index: index))
+                .font(.system(size: 9.5, weight: .semibold))
+                .foregroundStyle(captionColor(isPrevious: isPrevious, available: available))
+                .lineLimit(1)
+                .fixedSize()
+                .shadow(color: theme.background.opacity(0.92), radius: 3, y: 1)
         }
-        .padding(.vertical, 10)
-        .padding(.leading, isPrevious ? 9 : 15)
-        .padding(.trailing, isPrevious ? 15 : 9)
-        .background {
-            Capsule(style: .continuous)
-                .fill(.regularMaterial)
-                .overlay(
-                    Capsule(style: .continuous)
-                        .fill(theme.isDark ? Color.black.opacity(0.26) : Color.white.opacity(0.26))
-                )
-        }
-        .overlay {
-            Capsule(style: .continuous)
-                .strokeBorder(
-                    available && model.stage != .resting
-                        ? theme.accent.opacity(0.40)
-                        : theme.secondaryText.opacity(0.14),
-                    lineWidth: 0.8
-                )
-        }
-        .shadow(
-            color: .black.opacity(theme.isDark ? 0.42 : 0.12),
-            radius: 20,
-            x: 0,
-            y: 8
+        .animation(
+            reduceMotion ? .easeOut(duration: 0.1) : .spring(response: 0.26, dampingFraction: 0.78),
+            value: model.stage
         )
-        .padding(.horizontal, 18)
     }
 
-    private func textStack(isPrevious: Bool,
-                           available: Bool,
-                           target: ChapterEdgeTarget?) -> some View {
-        VStack(alignment: isPrevious ? .leading : .trailing, spacing: 2) {
-            Text(primaryLabel(isPrevious: isPrevious, available: available))
-                .font(.system(size: 12.5, weight: .semibold))
-                .foregroundStyle(theme.text.opacity(available ? 1 : 0.62))
-                .lineLimit(1)
-
-            Text(secondaryLabel(isPrevious: isPrevious, available: available, target: target))
-                .font(.system(size: 10.5, weight: .medium))
-                .foregroundStyle(theme.secondaryText.opacity(available ? 1 : 0.7))
-                .lineLimit(1)
-
-            if let hint = hintLabel(isPrevious: isPrevious, available: available) {
-                Text(hint)
-                    .font(.system(size: 9.5, weight: .medium))
-                    .foregroundStyle(theme.accent.opacity(available ? 0.88 : 0.55))
-                    .lineLimit(1)
-                    .padding(.top, 1)
-            }
-        }
-        .frame(maxWidth: 188, alignment: isPrevious ? .leading : .trailing)
-        .contentTransition(.opacity)
-        .animation(reduceMotion ? .easeOut(duration: 0.1) : .easeOut(duration: 0.16), value: model.stage)
-    }
-
-    private func primaryLabel(isPrevious: Bool, available: Bool) -> String {
+    private func caption(isPrevious: Bool, available: Bool, index: Int?) -> String {
         guard available else { return isPrevious ? "已是第一话" : "已是最后一话" }
-        if isPrevious {
-            switch model.stage {
-            case .chapterStart: return "松手回到上一话开头"
-            case .pageEdge: return "松手回到上一话末页"
-            case .resting: return "上一话"
-            }
+        let chapter = index.map { "第 \($0) 话" } ?? (isPrevious ? "上一话" : "下一话")
+        switch (isPrevious, model.stage) {
+        case (true, .chapterStart):
+            return "\(chapter) · 开头"
+        case (true, .pageEdge):
+            return "\(chapter) · 末页"
+        case (true, .resting):
+            return chapter
+        case (false, .pageEdge), (false, .chapterStart):
+            return "\(chapter) · 进入"
+        case (false, .resting):
+            return chapter
         }
-        return model.stage == .resting ? "下一话" : "松手进入下一话"
     }
 
-    private func secondaryLabel(isPrevious: Bool,
-                                available: Bool,
-                                target: ChapterEdgeTarget?) -> String {
-        guard available else {
-            return isPrevious ? "这里没有更多章节" : "全书已经读完"
-        }
-        if let target {
-            let title = target.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let compact = title.replacingOccurrences(of: " ", with: "")
-            if compact.isEmpty
-                || compact == "第\(target.index)话"
-                || compact == "第\(target.index)話" {
-                return "第 \(target.index) 话"
-            }
-            return "第 \(target.index) 话 · \(title)"
-        }
-        return isPrevious ? "回到上一话" : "继续阅读"
-    }
-
-    private func hintLabel(isPrevious: Bool, available: Bool) -> String? {
-        guard isPrevious else { return nil }
-        guard available else { return "松手回弹" }
-        switch model.stage {
-        case .chapterStart:
-            return "上一话开头"
-        case .pageEdge, .resting:
-            return "再拖远 · 回到上一话开头"
-        }
+    private func captionColor(isPrevious: Bool, available: Bool) -> Color {
+        guard available else { return theme.secondaryText.opacity(0.8) }
+        return model.stage == .resting ? theme.secondaryText : theme.accent
     }
 
     private func badge(isPrevious: Bool, available: Bool) -> some View {
@@ -507,35 +434,56 @@ struct ChapterEdgePullOverlay: View {
         }()
         let nudge: CGFloat = {
             guard available else { return 0 }
-            let base: CGFloat = model.stage == .resting ? 0 : 1.5
-            let extra: CGFloat = model.stage == .chapterStart ? 1.5 : 0
+            let base: CGFloat = model.stage == .resting ? 0 : 1.4
+            let extra: CGFloat = model.stage == .chapterStart ? 1.4 : 0
             return (base + extra) * (isPrevious ? -1 : 1)
         }()
 
         return ZStack {
             Circle()
+                .fill(.regularMaterial)
+
+            Circle()
+                .fill(theme.isDark ? Color.black.opacity(0.18) : Color.white.opacity(0.20))
+
+            Circle()
                 .fill(theme.accent.opacity(available
-                    ? (model.stage == .resting ? 0.08 : 0.15)
-                    : 0.05))
+                    ? (model.stage == .resting ? 0.06 : 0.12)
+                    : 0.04))
 
             Circle()
                 .trim(from: 0, to: min(1, max(0, ringProgress)))
                 .stroke(
                     theme.accent.opacity(available ? 0.9 : 0.25),
-                    style: StrokeStyle(lineWidth: 1.7, lineCap: .round)
+                    style: StrokeStyle(lineWidth: 2, lineCap: .round)
                 )
                 .rotationEffect(.degrees(-90))
-                .padding(1.5)
+                .padding(2.2)
 
             Image(systemName: symbol)
                 .font(.system(size: 12.5, weight: .semibold))
                 .foregroundStyle(theme.accent.opacity(available ? 1 : 0.4))
                 .offset(x: nudge)
         }
-        .frame(width: 38, height: 38)
-        .scaleEffect(available && model.stage == .chapterStart ? 1.04 : 1)
+        .frame(width: 42, height: 42)
+        .overlay {
+            Circle()
+                .strokeBorder(
+                    available && model.stage != .resting
+                        ? theme.accent.opacity(0.38)
+                        : theme.secondaryText.opacity(0.14),
+                    lineWidth: 0.7
+                )
+        }
+        .shadow(
+            color: .black.opacity(theme.isDark ? 0.42 : 0.16),
+            radius: 16,
+            x: 0,
+            y: 6
+        )
+        .scaleEffect(available && model.stage == .chapterStart ? 1.05 : 1)
         .animation(
-            reduceMotion ? .easeOut(duration: 0.1) : .spring(response: 0.28, dampingFraction: 0.7),
+            reduceMotion ? .easeOut(duration: 0.1) : .spring(response: 0.26, dampingFraction: 0.7),
             value: model.stage
         )
     }
