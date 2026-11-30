@@ -63,20 +63,13 @@ struct ReaderTOCDrawer: View {
                                         Section {
                                             ForEach(group.chapters) { chapter in
                                                 chapterRow(chapter)
-                                                Hairline().padding(.leading, 52)
+                                                Hairline().padding(.leading, 59)
                                             }
                                         } header: {
-                                            HStack(spacing: 7) {
-                                                Text(group.title)
-                                                    .font(.system(size: 11.5, weight: .semibold))
-                                                    .foregroundStyle(Palette.inkSecondary)
-                                                Text("\(group.chapters.count)")
-                                                    .font(.system(size: 11, weight: .medium, design: .rounded))
-                                                    .foregroundStyle(Palette.inkTertiary)
-                                                Spacer()
-                                            }
-                                            .padding(.horizontal, 16)
-                                            .padding(.vertical, 9)
+                                            ChapterListGroupHeader(
+                                                title: group.title,
+                                                count: group.chapters.count
+                                            )
                                             .background(Palette.paper.opacity(0.97))
                                         }
                                     }
@@ -85,10 +78,11 @@ struct ReaderTOCDrawer: View {
                             }
                             .scrollIndicators(.visible)
                             .scrollDismissesKeyboard(.interactively)
-                            .onAppear {
-                                DispatchQueue.main.async {
-                                    proxy.scrollTo(viewModel.currentChapterIndex, anchor: .center)
-                                }
+                            .task {
+                                // Wait one layout pass so the lazy rows exist
+                                // before the scroll target is resolved.
+                                try? await Task.sleep(for: .milliseconds(150))
+                                proxy.scrollTo(viewModel.currentChapterIndex, anchor: .center)
                             }
                         }
                     }
@@ -239,49 +233,16 @@ struct ReaderTOCDrawer: View {
                         .buttonStyle(.plain)
                 }
             } else if isSelecting {
-                HStack(spacing: 6) {
-                    Text(selection.isEmpty ? "点章节开始选择" : "已选 \(selection.count) 话")
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(Palette.inkSecondary)
-                        .lineLimit(1)
-                    Spacer(minLength: 4)
-                    Button("清除") { selection.clear() }
-                        .buttonStyle(SelectionChipStyle())
-                        .disabled(selection.isEmpty)
-                }
-
-                HStack(spacing: 6) {
-                    ForEach([10, 20, 50], id: \.self) { length in
-                        Button("后 \(length)") {
-                            selection.extendForward(length: length, order: orderIndexes)
-                        }
-                        .buttonStyle(SelectionChipStyle())
-                        .accessibilityLabel("向后选中 \(length) 章")
-                    }
-                    Button("全部") { selection.selectAll(orderIndexes) }
-                        .buttonStyle(SelectionChipStyle())
-                    Spacer(minLength: 0)
-                }
-
-                HStack(spacing: 8) {
-                    Button {
-                        cacheSelected()
-                    } label: {
-                        Label("缓存所选", systemImage: "arrow.down.to.line")
-                    }
-                    .buttonStyle(SelectionActionStyle())
-                    .disabled(selection.isEmpty || operations.isRunning)
-
-                    Button {
-                        translateSelected()
-                    } label: {
-                        Label("翻译所选", systemImage: "character.bubble")
-                    }
-                    .buttonStyle(SelectionActionStyle(isPrimary: true))
-                    .disabled(selection.isEmpty || operations.isRunning)
-
-                    Spacer(minLength: 0)
-                }
+                ChapterSelectionBar(
+                    selection: selection,
+                    order: orderIndexes,
+                    isRunning: operations.isRunning,
+                    onExtend: { selection.extendForward(length: $0, order: orderIndexes) },
+                    onSelectAll: { selection.selectAll(orderIndexes) },
+                    onClear: { selection.clear() },
+                    onCache: cacheSelected,
+                    onTranslate: translateSelected
+                )
             }
         }
         .padding(.horizontal, 16)
@@ -328,17 +289,6 @@ struct ReaderTOCDrawer: View {
         )
     }
 
-    private func titleLines(for chapter: TOCChapter) -> (primary: String, secondary: String?) {
-        let translated = viewModel.translatedChapterTitle(for: chapter.index)
-        guard let translated, translated != chapter.title else {
-            return (chapter.title, nil)
-        }
-        if viewModel.readingMode == .original {
-            return (chapter.title, translated)
-        }
-        return (translated, chapter.title)
-    }
-
     private func isCached(_ index: Int) -> Bool {
         app.chapterStatus.isCached(index, book: viewModel.novel.code)
     }
@@ -364,50 +314,16 @@ struct ReaderTOCDrawer: View {
             onClose()
             Task { await viewModel.jump(to: chapter.index) }
         } label: {
-            HStack(spacing: 9) {
-                if isSelecting {
-                    Image(systemName: selection.contains(chapter.index)
-                          ? "checkmark.circle.fill" : "circle")
-                        .font(.system(size: 14))
-                        .foregroundStyle(selection.contains(chapter.index)
-                                         ? Palette.vermilion : Palette.inkTertiary)
-                        .frame(width: 18)
-                        .accessibilityHidden(true)
-                }
-                Text(String(format: "%03d", chapter.index))
-                    .font(.system(size: 11, weight: .medium, design: .monospaced))
-                    .foregroundStyle(chapter.index == viewModel.currentChapterIndex ? Palette.vermilion : Palette.inkTertiary)
-                    .frame(width: 30, alignment: .trailing)
-                VStack(alignment: .leading, spacing: 2) {
-                    let lines = titleLines(for: chapter)
-                    Text(lines.primary)
-                        .font(.system(size: 13))
-                        .foregroundStyle(chapter.index == viewModel.currentChapterIndex ? Palette.vermilion : Palette.ink)
-                        .lineLimit(2)
-                    if let secondary = lines.secondary {
-                        Text(secondary)
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(Palette.inkTertiary)
-                            .lineLimit(1)
-                    }
-                }
-                Spacer(minLength: 4)
-                ChapterStatusBadges(
-                    isTranslated: isTranslated(chapter.index),
-                    isCached: isCached(chapter.index)
-                )
-                if chapter.index == viewModel.currentChapterIndex {
-                    Text("读到这里")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(Palette.vermilion)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 3)
-                        .background(Capsule().fill(Palette.vermilionSoft))
-                }
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 10)
-            .contentShape(Rectangle())
+            ChapterListRow(
+                chapter: chapter,
+                translatedTitle: viewModel.translatedChapterTitle(for: chapter.index),
+                titleOrder: viewModel.readingMode == .original ? .sourceFirst : .translatedFirst,
+                isCurrent: chapter.index == viewModel.currentChapterIndex,
+                isCached: isCached(chapter.index),
+                isTranslated: isTranslated(chapter.index),
+                isSelecting: isSelecting,
+                isSelected: selection.contains(chapter.index)
+            )
         }
         .buttonStyle(.plain)
         .macHoverRow(cornerRadius: 8)

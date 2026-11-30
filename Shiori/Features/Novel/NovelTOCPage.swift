@@ -3,16 +3,23 @@ import SwiftUI
 /// Fully expanded table of contents pushed from the novel detail page. Unlike
 /// the compact inline column, every group is shown at once and the list uses the
 /// full page height.
+///
+/// The page owns its own navigation: tapping a chapter dismisses it and opens
+/// the reader, matching the reader's TOC drawer. Keeping the tap action inside
+/// the page (rather than a closure that writes the work page's `@State`) also
+/// avoids a macOS update loop in the pushed destination.
 struct NovelTOCPage: View {
     let groups: [ChapterGroup]
     let currentChapterIndex: Int
-    let bookCode: String
+    let novel: Novel
     let language: TranslationLanguage
-    let onSelect: (Int) -> Void
 
     @Environment(AppEnvironment.self) private var app
+    @Environment(\.dismiss) private var dismiss
     @State private var query = ""
-    @State private var availableWidth: CGFloat = 400
+    @State private var isSelecting = false
+    @State private var selection = ChapterSelection()
+    @State private var operations = BatchLibraryOperations()
 
     private var filteredGroups: [ChapterGroup] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -28,11 +35,21 @@ struct NovelTOCPage: View {
         }
     }
 
+    private var chapterCount: Int {
+        groups.reduce(0) { $0 + $1.chapters.count }
+    }
+
+    private var orderIndexes: [Int] {
+        groups.flatMap(\.chapters).map(\.index)
+    }
+
+    private var selectedChapters: [TOCChapter] {
+        groups.flatMap(\.chapters).filter { selection.contains($0.index) }
+    }
+
     var body: some View {
         VStack(spacing: 0) {
-            PaperSearchField(text: $query, prompt: "搜索章节")
-                .padding(.horizontal, 20)
-                .padding(.vertical, 12)
+            header
 
             if filteredGroups.isEmpty {
                 EmptyStateView(
@@ -52,21 +69,11 @@ struct NovelTOCPage: View {
                                 Section {
                                     ForEach(group.chapters) { chapter in
                                         chapterRow(chapter)
-                                        Hairline().padding(.leading, 62)
+                                        Hairline().padding(.leading, 59)
                                     }
                                 } header: {
-                                    HStack(spacing: 8) {
-                                        Text(group.title)
-                                            .font(.system(size: 11.5, weight: .semibold))
-                                            .foregroundStyle(Palette.inkSecondary)
-                                        Text("\(group.chapters.count)")
-                                            .font(.system(size: 11, weight: .medium, design: .rounded))
-                                            .foregroundStyle(Palette.inkTertiary)
-                                        Spacer()
-                                    }
-                                    .padding(.horizontal, 20)
-                                    .padding(.vertical, 10)
-                                    .background(Palette.paper.opacity(0.97))
+                                    ChapterListGroupHeader(title: group.title, count: group.chapters.count)
+                                        .background(Palette.paper.opacity(0.97))
                                 }
                             }
                         }
@@ -74,82 +81,154 @@ struct NovelTOCPage: View {
                     }
                     .scrollIndicators(.visible)
                     .scrollDismissesKeyboard(.interactively)
-                    .onAppear {
-                        DispatchQueue.main.async {
-                            proxy.scrollTo(currentChapterIndex, anchor: .center)
-                        }
+                    .task {
+                        // Wait one layout pass so the lazy rows exist before the
+                        // scroll target is resolved.
+                        try? await Task.sleep(for: .milliseconds(150))
+                        proxy.scrollTo(currentChapterIndex, anchor: .center)
                     }
                 }
             }
         }
         .background(Palette.paper)
-        .onGeometryChange(for: CGFloat.self) { proxy in
-            proxy.size.width
-        } action: { width in
-            availableWidth = width
-        }
         .task {
-            await app.chapterStatus.load(book: bookCode, language: language)
+            await app.chapterStatus.load(book: novel.code, language: language)
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if isSelecting || operations.isRunning || operations.notice != nil {
+                bottomBar
+            }
         }
         .navigationTitle("目录")
         #if os(iOS)
         .inlineNavigationTitle()
         .toolbar(.visible, for: .navigationBar)
+        .navigationBarBackButtonHidden(false)
         #endif
+        .onChange(of: operations.finishedRuns) { _, _ in
+            selection.clear()
+        }
+    }
+
+    private var header: some View {
+        HStack(spacing: 10) {
+            PaperSearchField(text: $query, prompt: "搜索章节")
+            Text("\(chapterCount) 话")
+                .font(.system(size: 11, weight: .medium, design: .rounded))
+                .foregroundStyle(Palette.inkTertiary)
+                .lineLimit(1)
+                .fixedSize()
+            Button(isSelecting ? "完成" : "选择") {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    isSelecting.toggle()
+                    if !isSelecting { selection.clear() }
+                }
+            }
+            .font(.system(size: 11.5, weight: .medium))
+            .foregroundStyle(Palette.vermilion)
+            .buttonStyle(.plain)
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
+            .accessibilityHint("进入后可以按章节多选，批量缓存或翻译")
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 12)
+        .padding(.bottom, 8)
+    }
+
+    @ViewBuilder
+    private var bottomBar: some View {
+        VStack(spacing: 8) {
+            if isSelecting, !operations.isRunning, operations.notice == nil {
+                ChapterSelectionBar(
+                    selection: selection,
+                    order: orderIndexes,
+                    isRunning: operations.isRunning,
+                    onExtend: { selection.extendForward(length: $0, order: orderIndexes) },
+                    onSelectAll: { selection.selectAll(orderIndexes) },
+                    onClear: { selection.clear() },
+                    onCache: cacheSelected,
+                    onTranslate: translateSelected
+                )
+                .padding(10)
+                .background(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(.regularMaterial)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .stroke(Palette.line.opacity(0.6), lineWidth: 0.6)
+                        )
+                )
+            }
+            ChapterBatchOperationCard(operations: operations)
+        }
+        .frame(maxWidth: 620)
+        .padding(.horizontal, 20)
+        .padding(.bottom, 12)
     }
 
     private func translatedTitle(_ index: Int) -> String? {
-        app.chapterStatus.translatedTitle(index, book: bookCode, language: language)
+        app.chapterStatus.translatedTitle(index, book: novel.code, language: language)
+    }
+
+    private func isTranslated(_ index: Int) -> Bool {
+        app.chapterStatus.isTranslated(index, book: novel.code, language: language)
     }
 
     private func chapterRow(_ chapter: TOCChapter) -> some View {
         Button {
-            onSelect(chapter.index)
-        } label: {
-            HStack(spacing: 12) {
-                Text(String(format: "%03d", chapter.index))
-                    .font(.system(size: 11, weight: .medium, design: .monospaced))
-                    .foregroundStyle(chapter.index == currentChapterIndex ? Palette.vermilion : Palette.inkTertiary)
-                    .frame(width: 39, alignment: .trailing)
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(translatedTitle(chapter.index) ?? chapter.title)
-                        .font(.system(size: 14.5))
-                        .foregroundStyle(chapter.index == currentChapterIndex ? Palette.vermilion : Palette.ink)
-                        .lineLimit(2)
-                    if let translated = translatedTitle(chapter.index),
-                       translated != chapter.title {
-                        Text(chapter.title)
-                            .font(.system(size: 11))
-                            .foregroundStyle(Palette.inkTertiary)
-                            .lineLimit(1)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-                ChapterStatusBadges(
-                    isTranslated: app.chapterStatus.isTranslated(
-                        chapter.index,
-                        book: bookCode,
-                        language: language
-                    ),
-                    isCached: app.chapterStatus.isCached(chapter.index, book: bookCode)
-                )
-                if chapter.index == currentChapterIndex, availableWidth >= 360 {
-                    Text("读到这里")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(Palette.vermilion)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 3)
-                        .background(Capsule().fill(Palette.vermilionSoft))
-                }
+            if isSelecting {
+                selection.toggle(chapter.index)
+                return
             }
-            .padding(.horizontal, 20)
-            .padding(.vertical, 13)
-            .contentShape(Rectangle())
+            dismiss()
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(220))
+                app.openReader(novel: novel, chapterIndex: chapter.index)
+            }
+        } label: {
+            ChapterListRow(
+                chapter: chapter,
+                translatedTitle: translatedTitle(chapter.index),
+                isCurrent: chapter.index == currentChapterIndex,
+                isCached: app.chapterStatus.isCached(chapter.index, book: novel.code),
+                isTranslated: isTranslated(chapter.index),
+                isSelecting: isSelecting,
+                isSelected: selection.contains(chapter.index)
+            )
         }
         .buttonStyle(.plain)
         .macHoverRow(cornerRadius: 8)
+        .accessibilityAddTraits(isSelecting && selection.contains(chapter.index) ? .isSelected : [])
         .id(chapter.index)
+    }
+
+    private func cacheSelected() {
+        let chapters = selectedChapters
+        guard !chapters.isEmpty else { return }
+        let book = app.library.book(code: novel.code) ?? ShelfBook.new(novel)
+        operations.startCaching(chapters: chapters, book: book, app: app)
+    }
+
+    private func translateSelected() {
+        let chapters = selectedChapters
+        guard !chapters.isEmpty else { return }
+        guard app.modelStore.isInstalled else {
+            app.showToast("请先在设置中安装翻译模型", symbol: "cpu")
+            return
+        }
+        // The pipeline is single-tenant: a run started while the current chapter
+        // is still translating would be cancelled immediately.
+        guard !app.translation.activity.isBusy else {
+            operations.announce(.init(
+                symbol: "hourglass",
+                title: "正在翻译其他章节",
+                detail: "请等当前翻译结束后再开始。",
+                isWarning: true
+            ))
+            return
+        }
+        let book = app.library.book(code: novel.code) ?? ShelfBook.new(novel)
+        operations.startTranslating(chapters: chapters, book: book, app: app)
     }
 }

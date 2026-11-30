@@ -153,15 +153,9 @@ struct NovelDetailView: View {
                 NovelTOCPage(
                     groups: detail.groups,
                     currentChapterIndex: currentChapterIndex,
-                    bookCode: detail.novel.code,
+                    novel: detail.novel,
                     language: translationLanguage
-                ) { index in
-                    showExpandedTOC = false
-                    Task { @MainActor in
-                        try? await Task.sleep(for: .milliseconds(220))
-                        app.openReader(novel: detail.novel, chapterIndex: index)
-                    }
-                }
+                )
                 #if os(iOS)
                 .toolbar(.visible, for: .navigationBar)
                 .navigationBarBackButtonHidden(false)
@@ -799,23 +793,12 @@ struct NovelDetailView: View {
                     }
                 }
             } label: {
-                HStack(spacing: 8) {
-                    Text(group.title)
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(Palette.inkSecondary)
-                        .lineLimit(1)
-                    Text("\(group.chapters.count)")
-                        .font(.system(size: 11, weight: .medium, design: .rounded))
-                        .foregroundStyle(Palette.inkTertiary)
-                    Spacer()
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(Palette.inkTertiary)
-                        .rotationEffect(.degrees(expandedGroups.contains(group.title) ? 0 : -90))
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 11)
-                .contentShape(Rectangle())
+                ChapterListGroupHeader(
+                    title: group.title,
+                    count: group.chapters.count,
+                    isExpanded: expandedGroups.contains(group.title),
+                    horizontalPadding: 8
+                )
             }
             .buttonStyle(.plain)
 
@@ -824,8 +807,8 @@ struct NovelDetailView: View {
             // made a successful search look like it found nothing.
             if isTOCSearching || expandedGroups.contains(group.title) {
                 ForEach(group.chapters) { chapter in
-                    chapterRow(chapter, group: group)
-                    Hairline().padding(.leading, 44)
+                    chapterRow(chapter)
+                    Hairline().padding(.leading, 51)
                 }
             }
         }
@@ -883,51 +866,16 @@ struct NovelDetailView: View {
     /// Quick range helpers plus the two actions for the current selection.
     private func chapterSelectionBar(_ detail: NovelDetail) -> some View {
         let order = detail.toc.map(\.index)
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                Text(chapterSelection.isEmpty ? "点章节开始选择" : "已选 \(chapterSelection.count) 话")
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(Palette.inkSecondary)
-                    .lineLimit(1)
-                Spacer(minLength: 4)
-                Button("清除") { chapterSelection.clear() }
-                    .buttonStyle(SelectionChipStyle())
-                    .disabled(chapterSelection.isEmpty)
-            }
-
-            // Two rows so the chips never squeeze the count on a phone.
-            HStack(spacing: 6) {
-                ForEach([10, 20, 50], id: \.self) { length in
-                    Button("后 \(length)") {
-                        chapterSelection.extendForward(length: length, order: order)
-                    }
-                    .buttonStyle(SelectionChipStyle())
-                    .help("从当前章节起向后选中 \(length) 章")
-                    .accessibilityLabel("向后选中 \(length) 章")
-                }
-                Button("全部") { chapterSelection.selectAll(order) }
-                    .buttonStyle(SelectionChipStyle())
-                Spacer(minLength: 0)
-            }
-
-            HStack(spacing: 8) {
-                Button {
-                    cacheSelected(detail)
-                } label: {
-                    Label("缓存所选", systemImage: "arrow.down.to.line")
-                }
-                .buttonStyle(SelectionActionStyle())
-                .disabled(chapterSelection.isEmpty || bookOps.isRunning)
-
-                Button {
-                    translateSelected(detail)
-                } label: {
-                    Label("翻译所选", systemImage: "character.bubble")
-                }
-                .buttonStyle(SelectionActionStyle(isPrimary: true))
-                .disabled(chapterSelection.isEmpty || bookOps.isRunning)
-            }
-        }
+        return ChapterSelectionBar(
+            selection: chapterSelection,
+            order: order,
+            isRunning: bookOps.isRunning,
+            onExtend: { chapterSelection.extendForward(length: $0, order: order) },
+            onSelectAll: { chapterSelection.selectAll(order) },
+            onClear: { chapterSelection.clear() },
+            onCache: { cacheSelected(detail) },
+            onTranslate: { translateSelected(detail) }
+        )
         .padding(10)
         .background(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
@@ -961,72 +909,34 @@ struct NovelDetailView: View {
         bookOps.startTranslating(chapters: chapters, book: book, app: app)
     }
 
-    private func chapterRow(_ chapter: TOCChapter, group: ChapterGroup) -> some View {
-        HStack(spacing: 9) {
+    private func chapterRow(_ chapter: TOCChapter) -> some View {
+        Button {
             if isSelectingChapters {
-                Image(systemName: chapterSelection.contains(chapter.index)
-                      ? "checkmark.circle.fill" : "circle")
-                    .font(.system(size: 14))
-                    .foregroundStyle(chapterSelection.contains(chapter.index)
-                                     ? Palette.vermilion : Palette.inkTertiary)
-                    .frame(width: 18)
-                    .accessibilityHidden(true)
+                chapterSelection.toggle(chapter.index)
+            } else {
+                app.openReader(novel: currentNovel, chapterIndex: chapter.index)
             }
-            Text(String(format: "%03d", chapter.index))
-                .font(.system(size: 11, weight: .medium, design: .monospaced))
-                .foregroundStyle(chapter.index == currentChapterIndex ? Palette.vermilion : Palette.inkTertiary)
-                .frame(width: 27, alignment: .trailing)
-
-            Button {
-                if isSelectingChapters {
-                    chapterSelection.toggle(chapter.index)
-                } else {
-                    app.openReader(novel: currentNovel, chapterIndex: chapter.index)
-                }
-            } label: {
-                HStack(spacing: 6) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(translatedChapterTitle(chapter.index) ?? chapter.title)
-                            .font(.system(size: 13))
-                            .foregroundStyle(chapter.index == currentChapterIndex ? Palette.vermilion : Palette.ink)
-                            .lineLimit(1)
-                        if let translated = translatedChapterTitle(chapter.index),
-                           translated != chapter.title {
-                            Text(chapter.title)
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(Palette.inkTertiary)
-                                .lineLimit(1)
-                        }
-                    }
-                    Spacer()
-                    ChapterStatusBadges(
-                        isTranslated: app.chapterStatus.isTranslated(
-                            chapter.index,
-                            book: currentNovel.code,
-                            language: translationLanguage
-                        ),
-                        isCached: app.chapterStatus.isCached(chapter.index, book: currentNovel.code)
-                    )
-                    if chapter.index == currentChapterIndex {
-                        Text("读到这里")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(Palette.vermilion)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 2)
-                            .background(Capsule().fill(Palette.vermilionSoft))
-                    }
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .macHoverRow(cornerRadius: 8)
-            .accessibilityAddTraits(
-                isSelectingChapters && chapterSelection.contains(chapter.index) ? .isSelected : []
+        } label: {
+            ChapterListRow(
+                chapter: chapter,
+                translatedTitle: translatedChapterTitle(chapter.index),
+                isCurrent: chapter.index == currentChapterIndex,
+                isCached: app.chapterStatus.isCached(chapter.index, book: currentNovel.code),
+                isTranslated: app.chapterStatus.isTranslated(
+                    chapter.index,
+                    book: currentNovel.code,
+                    language: translationLanguage
+                ),
+                isSelecting: isSelectingChapters,
+                isSelected: chapterSelection.contains(chapter.index),
+                horizontalPadding: 8
             )
-            .padding(.vertical, 10)
-            .padding(.trailing, 14)
         }
-        .padding(.leading, 8)
+        .buttonStyle(.plain)
+        .macHoverRow(cornerRadius: 8)
+        .accessibilityAddTraits(
+            isSelectingChapters && chapterSelection.contains(chapter.index) ? .isSelected : []
+        )
         .id(chapter.index)
     }
 
@@ -1186,68 +1096,7 @@ struct NovelDetailView: View {
 
     @ViewBuilder
     private var operationCard: some View {
-        if bookOps.isRunning || bookOps.notice != nil {
-            VStack(spacing: 8) {
-                if bookOps.isRunning {
-                    VStack(alignment: .leading, spacing: 7) {
-                        HStack(spacing: 9) {
-                            ProgressView().controlSize(.small).tint(Palette.vermilion)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(bookOps.headline)
-                                    .font(.system(size: 12, weight: .semibold))
-                                    .foregroundStyle(Palette.ink)
-                                if !bookOps.detail.isEmpty {
-                                    Text(bookOps.detail)
-                                        .font(.system(size: 11))
-                                        .foregroundStyle(Palette.inkSecondary)
-                                        .lineLimit(1)
-                                }
-                            }
-                            Spacer(minLength: 8)
-                            Button("取消") { bookOps.cancel() }
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(Palette.vermilion)
-                                .buttonStyle(.plain)
-                                .disabled(bookOps.isCancelling)
-                                .accessibilityLabel("取消本次翻译")
-                        }
-                        ProgressView(value: min(max(bookOps.progress, 0), 1))
-                            .tint(Palette.vermilion)
-                    }
-                    .padding(12)
-                } else if let notice = bookOps.notice {
-                    HStack(alignment: .top, spacing: 9) {
-                        Image(systemName: notice.symbol)
-                            .foregroundStyle(notice.isWarning ? Palette.vermilion : Palette.inkSecondary)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(notice.title)
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(Palette.ink)
-                            Text(notice.detail)
-                                .font(.system(size: 11))
-                                .foregroundStyle(Palette.inkSecondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        Spacer(minLength: 8)
-                        Button("关闭") { bookOps.dismissNotice() }
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(Palette.vermilion)
-                            .buttonStyle(.plain)
-                    }
-                    .padding(12)
-                }
-            }
-            .frame(maxWidth: 560)
-            .background(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(.regularMaterial)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .stroke(Palette.line.opacity(0.6), lineWidth: 0.6)
-                    )
-            )
-            .transition(.opacity.combined(with: .offset(y: 8)))
-        }
+        ChapterBatchOperationCard(operations: bookOps)
     }
 
     private func startDownload(detail: NovelDetail) {
