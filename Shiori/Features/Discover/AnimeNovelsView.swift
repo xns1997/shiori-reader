@@ -42,6 +42,15 @@ struct AnimeNovelsView: View {
             await load(force: false)
         }
         .refreshable { await load(force: true) }
+        .onChange(of: app.feedRefreshToken) { _, _ in
+            guard app.selectedSection == .anime else { return }
+            Task { await load(force: true) }
+        }
+        #if os(macOS)
+        .mastheadActions {
+            FeedRefreshButton(isLoading: isLoading) { app.requestFeedRefresh() }
+        }
+        #endif
     }
 
     private var header: some View {

@@ -60,6 +60,10 @@ struct ReaderScreen: View {
     @AppStorage("reader.typeface") private var typefaceRaw = ReaderTypeface.mincho.rawValue
     @AppStorage("reader.theme") private var themeRaw = ReaderTheme.washi.rawValue
 
+    @ScaledMetric(relativeTo: .caption) private var toolIconSize: CGFloat = 12.5
+    @ScaledMetric(relativeTo: .caption) private var modeLabelSize: CGFloat = 11
+    @ScaledMetric(relativeTo: .caption2) private var modeCompactLabelSize: CGFloat = 10.5
+
     init(request: ReaderRequest, app: AppEnvironment) {
         self.request = request
         self.app = app
@@ -587,9 +591,10 @@ struct ReaderScreen: View {
     private func toolButton(_ symbol: String, label: String, tint: Color? = nil, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .font(.system(size: 12.5, weight: .medium))
+                .font(.system(size: min(toolIconSize, 17), weight: .medium))
                 .foregroundStyle(tint ?? theme.chromeTint)
                 .frame(width: 36, height: 36)
+                .minimumHitTarget()
                 .contentShape(Rectangle())
         }
         .buttonStyle(PressableStyle(scale: 0.92))
@@ -617,13 +622,15 @@ struct ReaderScreen: View {
             }
         } label: {
             Image(systemName: "ellipsis")
-                .font(.system(size: 12.5, weight: .medium))
+                .font(.system(size: min(toolIconSize, 17), weight: .medium))
                 .foregroundStyle(theme.chromeTint)
                 .frame(width: 36, height: 36)
+                .minimumHitTarget()
                 .contentShape(Rectangle())
         }
         .iconMenuStyle()
         .frame(width: 36, height: 36, alignment: .center)
+        .minimumHitTarget()
         .contentShape(Rectangle())
         .help("更多操作")
         .accessibilityLabel("更多操作")
@@ -649,11 +656,13 @@ struct ReaderScreen: View {
                     selectReadingMode(mode)
                 } label: {
                     Text(mode == .bilingual ? "对照" : mode.label)
-                        .font(.system(size: compact ? 10.5 : 11, weight: selected ? .semibold : .medium))
+                        .font(.system(size: compact ? min(modeCompactLabelSize, 14) : min(modeLabelSize, 15),
+                                      weight: selected ? .semibold : .medium))
                         .foregroundStyle(selected ? theme.accent : theme.secondaryText.opacity(0.9))
                         .frame(minWidth: compact ? 31 : 38)
                         .padding(.horizontal, compact ? 3 : 6)
                         .frame(height: 36)
+                        .minimumHitTarget()
                         .background {
                             if selected {
                                 Capsule().fill(theme.accent.opacity(theme.isDark ? 0.18 : 0.11))
@@ -2320,6 +2329,7 @@ struct BilingualReadingView: View {
 /// own presentation the root-level host would be hidden behind it.
 struct ReaderToastLayer: View {
     @Environment(AppEnvironment.self) private var app
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack {
@@ -2332,13 +2342,13 @@ struct ReaderToastLayer: View {
                         AccessibilityNotification.Announcement(toast.text).post()
                         try? await Task.sleep(for: .seconds(2.6))
                         guard app.toast?.id == toast.id else { return }
-                        withAnimation(.spring(response: 0.35, dampingFraction: 0.9)) {
+                        withAnimation(reduceMotion ? nil : .spring(response: 0.35, dampingFraction: 0.9)) {
                             app.toast = nil
                         }
                     }
             }
         }
-        .animation(.spring(response: 0.36, dampingFraction: 0.9), value: app.toast?.id)
+        .animation(reduceMotion ? nil : .spring(response: 0.36, dampingFraction: 0.9), value: app.toast?.id)
         .allowsHitTesting(false)
     }
 }

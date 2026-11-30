@@ -685,8 +685,8 @@ enum AppSection: String, CaseIterable, Identifiable, Hashable {
 
 // MARK: - Chapter range selection
 
-/// Multi-selection of chapters, shared by the book page's table of contents and
-/// the reader's TOC drawer.
+/// Multi-selection of chapters, shared by the work page's inline TOC, the
+/// expanded TOC page and the reader's TOC drawer.
 ///
 /// Selection is deliberately simple: tap rows, or grow a contiguous run forward
 /// from the anchor with the 10 / 20 / 50 shortcuts. The anchor is the chapter the

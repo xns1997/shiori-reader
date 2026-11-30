@@ -8,6 +8,11 @@ struct ToastMessage: Identifiable, Equatable {
     var symbol: String = "checkmark.circle.fill"
 }
 
+struct PendingRoute: Identifiable, Equatable {
+    let id = UUID()
+    let route: AppRoute
+}
+
 @MainActor
 @Observable
 final class AppEnvironment {
@@ -28,6 +33,15 @@ final class AppEnvironment {
     let icons: AppIconController
 
     var selectedSection: AppSection = .home
+    /// Set by a command-menu shortcut, which cannot read the view's size class.
+    /// RootView consumes it with the current shell.
+    var commandSection: AppSection?
+    /// Bumped by ⌘R and by the macOS masthead refresh button. Feed pages watch
+    /// it and reload with `force: true`.
+    var feedRefreshToken = 0
+    /// A top-level destination that the compact shell should push onto the
+    /// active tab. One-shot: the active SectionNavigation consumes and clears it.
+    var pendingRoute: PendingRoute?
     var readerRequest: ReaderRequest?
     var searchIntent: SearchIntent?
     var toast: ToastMessage?
@@ -62,6 +76,34 @@ final class AppEnvironment {
             await cache.trimAutomaticCache()
             await translations.trimAutomaticCache()
         }
+    }
+
+    /// The single entry point for top-level destinations.
+    ///
+    /// Split shells select the sidebar section, so the highlight and content
+    /// always agree. Compact shells keep the five-tab model: tab destinations
+    /// select the tab, while tools such as settings and rankings are pushed
+    /// into the active tab.
+    func open(_ section: AppSection, in shell: ShellKind) {
+        switch shell {
+        case .split:
+            selectedSection = section
+        case .tabs:
+            if AppSection.phoneTabs.contains(section) {
+                selectedSection = section
+            } else if let route = AppRoute(section: section) {
+                pendingRoute = PendingRoute(route: route)
+            }
+        }
+    }
+
+    /// Ask the shell to open a section from a command-menu shortcut.
+    func request(_ section: AppSection) {
+        commandSection = section
+    }
+
+    func requestFeedRefresh() {
+        feedRefreshToken &+= 1
     }
 
     func openReader(novel: Novel,

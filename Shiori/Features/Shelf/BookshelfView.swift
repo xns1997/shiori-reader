@@ -109,6 +109,7 @@ struct BookshelfView: View {
         .sheet(item: $batchRequest) { request in
             BatchManagementView(initialSelection: request.selection)
                 .id(request.id)
+                .pageChrome(.sheet)
         }
     }
 

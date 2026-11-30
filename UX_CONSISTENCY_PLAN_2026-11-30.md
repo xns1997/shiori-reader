@@ -403,3 +403,31 @@ enum PageLayout {
 | M2 桌面补齐 | Phase 2 | ⌘R、刷新按钮、排行榜总数、术语表入口 |
 | M3 视觉对齐 | Phase 3–4 | 顶栏、gutter、底部留白一致 |
 | M4 可访问性收口 | Phase 5–6 | AX3 不截断、44pt、hover/滚动条、Reduce Motion、文档截图 |
+
+---
+
+## 10. 实施记录（2026-11-30）
+
+本轮按推荐决策完成 Phase 0–6 的用户可见部分，版本 `1.6.2`：
+
+- **壳层**：`ShellKind` / `PageChrome` 环境值；分区首次访问后保活，切换侧栏不再重建 `NavigationStack`；删除 `.id`；新增 `AppEnvironment.open(_:in:)` 与 `pendingRoute`，命令菜单、齿轮、发现菜单、侧栏走同一条入口。
+- **抽屉**：宽屏常驻侧栏与窄屏抽屉状态分离，抽屉默认收起，支持左滑关闭；iPad 11 竖屏和 900pt Mac 窗口冷启动均不再自动弹出抽屉。
+- **Mac**：首页/排行榜/动画化支持 `⌘R` 与 masthead 刷新按钮；隐藏原生窗口工具栏，去掉推入页面时标题栏里的第二个返回按钮。
+- **iOS 顶栏**：详情页改用系统导航栏（返回、swipe-back、toolbar 动作），与完整目录、设置、数据管理一致；标题在滚动时淡入。
+- **信息**：排行榜在无页头时也在筛选行显示总数；iPhone “发现”菜单加入术语表；侧栏可见时 masthead 不再重复“发现/设置”。
+- **版心**：`PageLayout` 统一首页/推荐页的 24pt gutter 与 1120pt 版心；底部留白改由 `PageChrome` 按标签栏/侧栏/sheet 计算；iPad 显示滚动条，iPhone 保持隐藏。
+- **可访问性**：masthead、目录行/分组头/徽标、TOC 头、设置行、阅读器 chrome 使用 `@ScaledMetric` 或语义字体并在大字号下限制增长；主要控件通过 `minimumHitTarget` 保证 44pt；iPad 指针启用 hover；壳层与 Toast 动画响应 Reduce Motion。
+
+**有意偏离/保留**
+
+- P3-2 的分区名在根页面 masthead 保留：视觉检查发现隐藏后宽屏 masthead 只剩一个侧栏按钮，留下空条；现在 push 页面用页面标题、根页面用分区名提供上下文，二者不重复。
+- 作品详情仍隐藏 iPhone 标签栏（沉浸阅读路径）；完整目录/设置/术语表沿用所在导航栈的标签栏状态。
+- Dynamic Type 按 D4 覆盖 chrome、目录、设置、阅读器控件，未把 403 处固定字号全部迁移；正文继续使用阅读器自己的字号控制。
+- `P3-4` 的注释已更新；平台能力差异（32768 仅 Mac、模型在 `~/Documents/Models`、图标确认）保留并记录在 README/wiki。
+- T6.3 的截图重拍推迟到下一次分发/大版本：本轮是源码同步，不打包 IPA/zip；README 与 wiki 的文字已同步，现有截图留待打包时统一重拍，避免半新半旧。
+
+**验证**
+
+- macOS 与 iOS（generic/platform=iOS）均 `BUILD SUCCEEDED`。
+- macOS：分区切换保留首页详情；Cmd+6 切到排行榜且侧栏高亮同步；Cmd+R 刷新；窄窗口抽屉默认收起、左滑/选分区关闭；窗口工具栏无重复返回按钮。
+- iOS 模拟器：iPhone 详情/完整目录/设置使用一致的导航栏；排行榜在 push 页面显示“100 部”；iPad 11 竖屏冷启动无抽屉，iPad 13 竖屏常驻侧栏；iPhone 阅读器、目录、设置、详情在 AX3 字号下无截断（设置行允许换行）。

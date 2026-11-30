@@ -14,9 +14,9 @@ enum AppRoute: Hashable, Identifiable {
 
     var id: String { String(describing: self) }
 
-    /// Compact layouts have no tab for these sections; they are presented as a
-    /// pushed sheet instead of leaving `selectedSection` pointing at a tab that
-    /// does not exist.
+    /// Compact layouts have no tab for these sections; the shell pushes them
+    /// inside the active tab instead of leaving `selectedSection` pointing at a
+    /// tab that does not exist.
     init?(section: AppSection) {
         switch section {
         case .settings: self = .settings
@@ -69,10 +69,17 @@ struct RootView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.scenePhase) private var scenePhase
-    @State private var sidebarVisible = true
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// Wide split shells keep a persistent sidebar; the user can collapse it.
+    @State private var sidebarCollapsed = false
+    /// Narrow split shells use an overlay drawer, which starts closed.
+    @State private var drawerPresented = false
+    @State private var drawerDragOffset: CGFloat = 0
+    /// Sections stay alive after their first visit so their navigation paths,
+    /// scroll positions and filters survive a sidebar switch.
+    @State private var visitedSections: Set<AppSection> = [.home]
     @State private var errorReporter = AppErrorReporter.shared
     @State private var hostSize = CGSize(width: 1_200, height: 820)
-    @State private var compactRoute: AppRoute?
 
     private var usesSplitLayout: Bool {
         #if os(macOS)
@@ -98,6 +105,11 @@ struct RootView: View {
         }
         .tint(Palette.vermilion)
         .environment(\.locale, Locale(identifier: "zh_CN"))
+        #if os(macOS)
+        // The app draws its own masthead; a native window toolbar would put a
+        // second back button in the titlebar for pushed pages.
+        .toolbar(.hidden, for: .windowToolbar)
+        #endif
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
                 app.icons.refresh()
@@ -107,7 +119,7 @@ struct RootView: View {
                 app.icons.suspendScheduling()
             }
         }
-        .animation(.easeInOut(duration: 0.22), value: app.selectedSection)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: app.selectedSection)
         #if os(macOS)
         .sheet(item: $app.readerRequest) { request in
             // The reader follows the main window instead of using a fixed
@@ -128,25 +140,16 @@ struct RootView: View {
         }
         #endif
         .toastHost(bottomPadding: usesSplitLayout ? 24 : 74)
-        .onChange(of: app.selectedSection) { previous, next in
-            // Compact layouts only have five tabs. A command-menu shortcut or the
-            // drawer can still ask for 设置 / 排行榜 / 动画化 / 术语表; present those
-            // instead of pointing the tab bar at a tag that does not exist.
-            guard !usesSplitLayout else { return }
-            guard let route = AppRoute(section: next) else { return }
-            compactRoute = route
-            app.selectedSection = AppSection.phoneTabs.contains(previous) ? previous : .home
+        .onChange(of: app.commandSection) { _, section in
+            guard let section else { return }
+            app.commandSection = nil
+            app.open(section, in: usesSplitLayout ? .split : .tabs)
         }
-        .sheet(item: $compactRoute) { route in
-            NavigationStack {
-                appRouteView(route)
-                    .toolbar {
-                        ToolbarItem(placement: .confirmationAction) {
-                            Button("完成") { compactRoute = nil }
-                        }
-                    }
-            }
-            .environment(app)
+        .onAppear {
+            visitedSections.insert(app.selectedSection)
+        }
+        .onChange(of: app.selectedSection) { _, section in
+            visitedSections.insert(section)
         }
         .alert(item: Binding(
             // Suppress the alert while the reader is up: the reader owns its own
@@ -199,17 +202,17 @@ struct RootView: View {
         case "recommendations":
             app.selectedSection = .recommendations
         case "rankings":
-            app.selectedSection = .rankings
+            app.open(.rankings, in: usesSplitLayout ? .split : .tabs)
         case "anime":
-            app.selectedSection = .anime
+            app.open(.anime, in: usesSplitLayout ? .split : .tabs)
         case "bookshelf":
             app.selectedSection = .bookshelf
         case "library":
             app.selectedSection = .library
         case "glossary", "bookGlossary":
-            app.selectedSection = .glossary
+            app.open(.glossary, in: usesSplitLayout ? .split : .tabs)
         case "settings", "settingsSection", "model", "data":
-            app.selectedSection = .settings
+            app.open(.settings, in: usesSplitLayout ? .split : .tabs)
         default:
             break
         }
@@ -232,16 +235,24 @@ struct RootView: View {
         .toolbarBackground(Palette.surface.opacity(0.96), for: .tabBar)
         .toolbarBackground(.visible, for: .tabBar)
         #endif
+        .pageChrome(.tabs)
     }
 
     // MARK: iPad & Mac
 
     private var splitLayout: some View {
         @Bindable var app = app
+        // Read the observed values in RootView's own body, not inside the
+        // GeometryReader's lazily evaluated content. Otherwise the sidebar can
+        // update its highlight while the content never re-evaluates.
+        let selectedSection = app.selectedSection
+        let visited = visitedSections
         return GeometryReader { proxy in
             let sidebarFits = proxy.size.width >= 980
-            let showsSidebar = sidebarVisible && sidebarFits
-            let showsDrawer = sidebarVisible && !sidebarFits
+            let showsSidebar = sidebarFits && !sidebarCollapsed
+            let showsDrawer = !sidebarFits && drawerPresented
+            let chrome = PageChrome.split(hasPersistentSidebar: showsSidebar)
+
             HStack(spacing: 0) {
                 if showsSidebar {
                     SidebarView()
@@ -257,17 +268,32 @@ struct RootView: View {
                         .ignoresSafeArea()
                 }
 
-                SectionNavigation(
-                    section: app.selectedSection,
-                    showsBrand: !showsSidebar,
-                    onToggleSidebar: {
-                        withAnimation(.spring(response: 0.36, dampingFraction: 0.9)) {
-                            sidebarVisible.toggle()
-                        }
+                ZStack(alignment: .topLeading) {
+                    ForEach(AppSection.allCases.filter { visited.contains($0) }) { section in
+                        let isActive = selectedSection == section
+                        SectionNavigation(
+                            section: section,
+                            showsBrand: !showsSidebar,
+                            onToggleSidebar: {
+                                withAnimation(reduceMotion ? nil : .spring(response: 0.36, dampingFraction: 0.9)) {
+                                    if sidebarFits {
+                                        sidebarCollapsed.toggle()
+                                    } else {
+                                        drawerPresented.toggle()
+                                    }
+                                }
+                            }
+                        )
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .opacity(isActive ? 1 : 0)
+                        .allowsHitTesting(isActive)
+                        .disabled(!isActive)
+                        .accessibilityHidden(!isActive)
+                        .zIndex(isActive ? 1 : 0)
                     }
-                )
-                .id(app.selectedSection)
+                }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .pageChrome(chrome)
             }
             .background(Palette.paper)
             .overlay(alignment: .leading) {
@@ -275,8 +301,8 @@ struct RootView: View {
                     Color.black.opacity(0.16)
                         .ignoresSafeArea()
                         .onTapGesture {
-                            withAnimation(.spring(response: 0.36, dampingFraction: 0.9)) {
-                                sidebarVisible = false
+                            withAnimation(reduceMotion ? nil : .spring(response: 0.36, dampingFraction: 0.9)) {
+                                drawerPresented = false
                             }
                         }
                         .transition(.opacity)
@@ -293,22 +319,39 @@ struct RootView: View {
                                 .frame(width: 0.6)
                         }
                         .shadow(color: .black.opacity(0.14), radius: 20, x: 8)
+                        .offset(x: min(0, drawerDragOffset))
+                        .simultaneousGesture(
+                            DragGesture(minimumDistance: 8)
+                                .onChanged { value in
+                                    guard value.translation.width < 0 else { return }
+                                    drawerDragOffset = value.translation.width
+                                }
+                                .onEnded { value in
+                                    if value.translation.width < -80
+                                        || value.predictedEndTranslation.width < -160 {
+                                        withAnimation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.9)) {
+                                            drawerPresented = false
+                                        }
+                                    }
+                                    drawerDragOffset = 0
+                                }
+                        )
                         .transition(.move(edge: .leading).combined(with: .opacity))
                 }
             }
-            .animation(.easeInOut(duration: 0.22), value: showsSidebar)
-            .animation(.spring(response: 0.36, dampingFraction: 0.9), value: showsDrawer)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: showsSidebar)
+            .animation(reduceMotion ? nil : .spring(response: 0.36, dampingFraction: 0.9), value: showsDrawer)
             .onChange(of: app.selectedSection) {
-                if !sidebarFits {
-                    withAnimation(.spring(response: 0.36, dampingFraction: 0.9)) {
-                        sidebarVisible = false
+                if !sidebarFits, drawerPresented {
+                    withAnimation(reduceMotion ? nil : .spring(response: 0.36, dampingFraction: 0.9)) {
+                        drawerPresented = false
                     }
                 }
             }
             .onChange(of: sidebarFits) { _, fits in
-                if !fits, sidebarVisible {
-                    withAnimation(.spring(response: 0.36, dampingFraction: 0.9)) {
-                        sidebarVisible = false
+                if !fits, drawerPresented {
+                    withAnimation(reduceMotion ? nil : .spring(response: 0.36, dampingFraction: 0.9)) {
+                        drawerPresented = false
                     }
                 }
             }
@@ -321,6 +364,7 @@ private struct SectionNavigation: View {
     var showsBrand = true
     var onToggleSidebar: (() -> Void)?
     @Environment(AppEnvironment.self) private var app
+    @Environment(\.pageChrome) private var chrome
     @State private var path = NavigationPath()
     @State private var pageTitle: String?
     @State private var pageActions: MastheadActions?
@@ -335,17 +379,23 @@ private struct SectionNavigation: View {
                 path.removeLast()
             },
             onToggleSidebar: onToggleSidebar,
-            onOpenSettings: { path.append(AppRoute.settings) },
+            onOpenSettings: { app.open(.settings, in: chrome.shell) },
             onOpenDiscover: { destination in
-                switch destination {
-                case .rankings: path.append(AppRoute.rankings)
-                case .anime: path.append(AppRoute.anime)
-                default: break
-                }
+                app.open(destination, in: chrome.shell)
             },
             pageTitle: pageTitle,
             pageActions: pageActions
         )
+    }
+
+    /// A command-menu shortcut can ask for a tool page while a tab is active.
+    /// Only the selected section may consume the request, otherwise every
+    /// kept-alive section would push the same route.
+    private func consumePendingRoute() {
+        guard section == app.selectedSection,
+              let pending = app.pendingRoute else { return }
+        app.pendingRoute = nil
+        path.append(pending.route)
     }
 
     var body: some View {
@@ -363,7 +413,7 @@ private struct SectionNavigation: View {
                 }
                 #if DEBUG
                 .onAppear {
-                    guard path.isEmpty else { return }
+                    guard section == .home, path.isEmpty else { return }
                     if ProcessInfo.processInfo.arguments.contains("-pushAppIcon") {
                         path.append(AppRoute.appIcon)
                         return
@@ -403,6 +453,12 @@ private struct SectionNavigation: View {
         #endif
         .onPreferenceChange(MastheadTitleKey.self) { pageTitle = $0 }
         .onPreferenceChange(MastheadActionsKey.self) { pageActions = $0 }
+        .onChange(of: app.pendingRoute) { _, _ in
+            consumePendingRoute()
+        }
+        .onAppear {
+            consumePendingRoute()
+        }
         .background(Palette.paper)
     }
 }
@@ -449,13 +505,20 @@ fileprivate struct AppMasthead: View {
     var pageActions: MastheadActions?
     @Environment(AppEnvironment.self) private var app
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.pageChrome) private var chrome
+
+    @ScaledMetric(relativeTo: .headline) private var brandSize: CGFloat = 17
+    @ScaledMetric(relativeTo: .caption) private var sectionSize: CGFloat = 11
+    @ScaledMetric(relativeTo: .caption) private var pageTitleSize: CGFloat = 12.5
+    @ScaledMetric(relativeTo: .body) private var iconSize: CGFloat = 13
+    @ScaledMetric(relativeTo: .caption) private var menuTextSize: CGFloat = 11.5
 
     var body: some View {
         HStack(spacing: 11) {
             if canPop, let onBack {
                 Button(action: onBack) {
                     Image(systemName: "chevron.left")
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(.system(size: min(iconSize, 17), weight: .semibold))
                         .foregroundStyle(Palette.inkSecondary)
                         .frame(width: 32, height: 32)
                         // Visual size stays 32 pt; the hit area meets the 44 pt
@@ -471,20 +534,26 @@ fileprivate struct AppMasthead: View {
                 SealMark(size: 25)
                 HStack(spacing: 8) {
                     Text("栞")
-                        .font(.system(size: 17, weight: .semibold, design: .serif))
+                        .font(.system(size: min(brandSize, 24), weight: .semibold, design: .serif))
                         .foregroundStyle(Palette.ink)
                     Rectangle()
                         .fill(Palette.lineStrong.opacity(0.55))
                         .frame(width: 0.6, height: 12)
                 }
             }
-            Text(pageTitle ?? section.label)
-                .font(pageTitle == nil
-                      ? .system(size: 11, weight: .medium)
-                      : .system(size: 12.5, weight: .semibold))
-                .foregroundStyle(pageTitle == nil ? Palette.inkSecondary : Palette.ink)
-                .lineLimit(1)
-                .truncationMode(.tail)
+            if let pageTitle {
+                Text(pageTitle)
+                    .font(.system(size: min(pageTitleSize, 18), weight: .semibold))
+                    .foregroundStyle(Palette.ink)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            } else if chrome.showsSectionLabel {
+                Text(section.label)
+                    .font(.system(size: min(sectionSize, 16), weight: .medium))
+                    .foregroundStyle(Palette.inkSecondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
             Spacer(minLength: 12)
             if let pageActions {
                 pageActions.content
@@ -492,7 +561,7 @@ fileprivate struct AppMasthead: View {
             if let onToggleSidebar, horizontalSizeClass != .compact {
                 mastheadButton("sidebar.left", label: "显示或隐藏侧边栏", action: onToggleSidebar)
             }
-            if let onOpenDiscover {
+            if let onOpenDiscover, !chrome.hasPersistentSidebar {
                 Menu {
                     Button {
                         onOpenDiscover(.rankings)
@@ -504,23 +573,29 @@ fileprivate struct AppMasthead: View {
                     } label: {
                         Label("动画化小说", systemImage: AppSection.anime.symbol)
                     }
+                    Divider()
+                    Button {
+                        onOpenDiscover(.glossary)
+                    } label: {
+                        Label("术语表", systemImage: AppSection.glossary.symbol)
+                    }
                 } label: {
                     HStack(spacing: 5) {
                         Image(systemName: "safari")
-                            .font(.system(size: 13, weight: .medium))
+                            .font(.system(size: min(iconSize, 17), weight: .medium))
                         Text("发现")
-                            .font(.system(size: 11.5, weight: .medium))
+                            .font(.system(size: min(menuTextSize, 16), weight: .medium))
                     }
                     .foregroundStyle(Palette.inkSecondary)
                     .padding(.horizontal, 6)
-                    .frame(height: 30)
+                    .frame(minHeight: 30)
                     .contentShape(Rectangle())
                 }
                 .iconMenuStyle()
                 .help("发现")
                 .accessibilityLabel("发现")
             }
-            if section != .settings, pageTitle != "设置" {
+            if section != .settings, pageTitle != "设置", !chrome.hasPersistentSidebar {
                 mastheadButton("gearshape", label: "设置") {
                     onOpenSettings?()
                 }
@@ -550,7 +625,7 @@ fileprivate struct AppMasthead: View {
     private func mastheadButton(_ symbol: String, label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .font(.system(size: 13, weight: .medium))
+                .font(.system(size: min(iconSize, 17), weight: .medium))
                 .foregroundStyle(Palette.inkSecondary)
                 .frame(width: 32, height: 32)
                 // Keep the glyph at 32 pt but give it the 44 pt minimum hit area.
@@ -754,6 +829,7 @@ struct ToastView: View {
 /// "install a translation model first" look like a dead button.
 struct ToastHostModifier: ViewModifier {
     @Environment(AppEnvironment.self) private var app
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var bottomPadding: CGFloat
 
     func body(content: Content) -> some View {
@@ -767,13 +843,13 @@ struct ToastHostModifier: ViewModifier {
                             AccessibilityNotification.Announcement(toast.text).post()
                             try? await Task.sleep(for: .seconds(2.6))
                             guard app.toast?.id == toast.id else { return }
-                            withAnimation(.spring(response: 0.35, dampingFraction: 0.9)) {
+                            withAnimation(reduceMotion ? nil : .spring(response: 0.35, dampingFraction: 0.9)) {
                                 app.toast = nil
                             }
                         }
                 }
             }
-            .animation(.spring(response: 0.36, dampingFraction: 0.9), value: app.toast?.id)
+            .animation(reduceMotion ? nil : .spring(response: 0.36, dampingFraction: 0.9), value: app.toast?.id)
     }
 }
 

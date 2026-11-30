@@ -113,6 +113,9 @@ struct ReaderTOCDrawer: View {
         }
     }
 
+    @ScaledMetric(relativeTo: .caption) private var drawerCountSize: CGFloat = 11
+    @ScaledMetric(relativeTo: .caption) private var drawerSelectSize: CGFloat = 11.5
+
     private var header: some View {
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
@@ -120,7 +123,7 @@ struct ReaderTOCDrawer: View {
                     .font(Typo.bookTitle(21))
                     .foregroundStyle(Palette.ink)
                 Text("\(viewModel.currentChapterIndex) / \(viewModel.toc.count) 话")
-                    .font(.system(size: 11, weight: .medium, design: .rounded))
+                    .font(.system(size: min(drawerCountSize, 14), weight: .medium, design: .rounded))
                     .foregroundStyle(Palette.inkTertiary)
             }
             Spacer()
@@ -130,7 +133,7 @@ struct ReaderTOCDrawer: View {
                     if !isSelecting { selection.clear() }
                 }
             }
-            .font(.system(size: 11.5, weight: .medium))
+            .font(.system(size: min(drawerSelectSize, 15), weight: .medium))
             .foregroundStyle(Palette.vermilion)
             .buttonStyle(.plain)
             .frame(minWidth: 44, minHeight: 44)

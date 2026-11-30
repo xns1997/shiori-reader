@@ -19,7 +19,8 @@ struct AppIconSettingsRow: View {
                 Text(subtitle)
                     .font(.caption)
                     .foregroundStyle(Palette.inkSecondary)
-                    .lineLimit(1)
+                    .lineLimit(3)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 8)
             Image(systemName: "chevron.right")

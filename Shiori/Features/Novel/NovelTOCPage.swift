@@ -23,6 +23,9 @@ struct NovelTOCPage: View {
     @State private var isSelecting = false
     @State private var selection = ChapterSelection()
 
+    @ScaledMetric(relativeTo: .caption) private var countSize: CGFloat = 11
+    @ScaledMetric(relativeTo: .caption) private var selectSize: CGFloat = 11.5
+
     private var filteredGroups: [ChapterGroup] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return groups }
@@ -116,7 +119,7 @@ struct NovelTOCPage: View {
         HStack(spacing: 10) {
             PaperSearchField(text: $query, prompt: "搜索章节")
             Text("\(chapterCount) 话")
-                .font(.system(size: 11, weight: .medium, design: .rounded))
+                .font(.system(size: min(countSize, 14), weight: .medium, design: .rounded))
                 .foregroundStyle(Palette.inkTertiary)
                 .lineLimit(1)
                 .fixedSize()
@@ -126,7 +129,7 @@ struct NovelTOCPage: View {
                     if !isSelecting { selection.clear() }
                 }
             }
-            .font(.system(size: 11.5, weight: .medium))
+            .font(.system(size: min(selectSize, 15), weight: .medium))
             .foregroundStyle(Palette.vermilion)
             .buttonStyle(.plain)
             .frame(minWidth: 44, minHeight: 44)

@@ -398,6 +398,7 @@ private struct PrimaryButtonStyleBody: View {
             #if os(macOS)
             .onHover { hovering = $0 }
             #endif
+            .minimumHitTarget()
     }
 }
 
@@ -409,7 +410,7 @@ struct SelectionActionStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.system(size: 11.5, weight: .semibold))
+            .font(.caption.weight(.semibold))
             .lineLimit(1)
             .foregroundStyle(isPrimary ? Palette.paper : Palette.ink)
             .padding(.horizontal, 12)
@@ -428,6 +429,7 @@ struct SelectionActionStyle: ButtonStyle {
                     .stroke(Palette.line.opacity(isPrimary ? 0 : 0.6), lineWidth: 0.6)
             )
             .opacity(isEnabled ? 1 : 0.5)
+            .minimumHitTarget()
     }
 }
 
@@ -438,7 +440,7 @@ struct SelectionChipStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.system(size: 11, weight: .medium))
+            .font(.caption2.weight(.medium))
             .lineLimit(1)
             .foregroundStyle(isEnabled ? Palette.ink : Palette.inkTertiary)
             .padding(.horizontal, 9)
@@ -454,6 +456,7 @@ struct SelectionChipStyle: ButtonStyle {
             .opacity(isEnabled ? 1 : 0.55)
             .scaleEffect(configuration.isPressed ? 0.96 : 1)
             .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+            .minimumHitTarget()
     }
 }
 
@@ -486,6 +489,7 @@ private struct SecondaryButtonStyleBody: View {
             #if os(macOS)
             .onHover { hovering = $0 }
             #endif
+            .minimumHitTarget()
     }
 }
 
@@ -890,7 +894,8 @@ extension View {
         modifier(MacHoverCardModifier(cornerRadius: cornerRadius))
     }
 
-    /// Row-style hover highlight with an accessible hand cursor.
+    /// Row-style pointer hover. Active on macOS and on iPad with a trackpad or
+    /// mouse; inert on iPhone, which has no hover.
     func macHoverRow(cornerRadius: CGFloat = 10) -> some View {
         modifier(MacHoverRowModifier(cornerRadius: cornerRadius))
     }
@@ -899,37 +904,35 @@ extension View {
 private struct MacHoverCardModifier: ViewModifier {
     let cornerRadius: CGFloat
     @State private var hovering = false
+    @Environment(\.pageChrome) private var chrome
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func body(content: Content) -> some View {
-        #if os(macOS)
         content
             .shadow(color: .black.opacity(hovering ? 0.075 : 0), radius: 16, x: 0, y: 7)
             .brightness(hovering ? 0.008 : 0)
             .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: hovering)
-            .onHover { hovering = $0 }
-        #else
-        content
-        #endif
+            .onHover { inside in
+                hovering = chrome.pointerHover && inside
+            }
     }
 }
 
 private struct MacHoverRowModifier: ViewModifier {
     let cornerRadius: CGFloat
     @State private var hovering = false
+    @Environment(\.pageChrome) private var chrome
 
     func body(content: Content) -> some View {
-        #if os(macOS)
         content
             .background(
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                     .fill(Palette.ink.opacity(hovering ? 0.045 : 0))
             )
             .animation(.easeOut(duration: 0.12), value: hovering)
-            .onHover { hovering = $0 }
-        #else
-        content
-        #endif
+            .onHover { inside in
+                hovering = chrome.pointerHover && inside
+            }
     }
 }
 
@@ -1015,6 +1018,19 @@ extension View {
     }
 }
 
+
+extension View {
+    /// Keeps the visual size while guaranteeing a touch-sized hit region.
+    /// On macOS the pointer is precise, so callers can keep the compact size.
+    func minimumHitTarget(_ size: CGFloat = 44) -> some View {
+        #if os(iOS)
+        frame(minWidth: size, minHeight: size)
+            .contentShape(Rectangle())
+        #else
+        self
+        #endif
+    }
+}
 
 // MARK: - Editorial components
 
@@ -1186,30 +1202,41 @@ extension View {
 }
 
 
-extension View {
-    /// Hide scroll indicators on iOS for the paper look, but respect the
-    /// macOS "Show scroll bars" accessibility preference.
-    @ViewBuilder
-    func pageScrollIndicators() -> some View {
+private struct PageScrollIndicatorsModifier: ViewModifier {
+    @Environment(\.pageChrome) private var chrome
+
+    func body(content: Content) -> some View {
         #if os(macOS)
-        scrollIndicators(.automatic)
+        content.scrollIndicators(.automatic)
         #else
-        scrollIndicators(.hidden)
+        content.scrollIndicators(chrome.showsScrollIndicators ? .visible : .hidden)
         #endif
+    }
+}
+
+extension View {
+    /// Paper pages hide indicators on phones, but tablet/desktop canvases keep
+    /// them so long TOCs and shelves retain a position cue. macOS keeps the
+    /// system "Show scroll bars" preference.
+    func pageScrollIndicators() -> some View {
+        modifier(PageScrollIndicatorsModifier())
     }
 }
 
 
 
+private struct PageBottomInsetModifier: ViewModifier {
+    @Environment(\.pageChrome) private var chrome
+
+    func body(content: Content) -> some View {
+        content.padding(.bottom, chrome.bottomInset)
+    }
+}
+
 extension View {
-    /// Keeps the last row clear of the floating iPhone tab bar while leaving
-    /// desktop windows with a calmer bottom margin.
-    @ViewBuilder
+    /// The shell decides how much room the bottom of a page needs: the tab bar,
+    /// a sidebar window, or a sheet.
     func pageBottomInset() -> some View {
-        #if os(iOS)
-        padding(.bottom, 104)
-        #else
-        padding(.bottom, 64)
-        #endif
+        modifier(PageBottomInsetModifier())
     }
 }

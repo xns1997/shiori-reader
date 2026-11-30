@@ -133,6 +133,7 @@ struct SearchView: View {
                                 )
                             )
                             .contentShape(Capsule())
+                            .minimumHitTarget()
                         }
                         .buttonStyle(.plain)
                         .macHoverRow(cornerRadius: 16)

@@ -109,6 +109,15 @@ struct RankingsView: View {
             }
         }
         .refreshable { await load(force: true) }
+        .onChange(of: app.feedRefreshToken) { _, _ in
+            guard app.selectedSection == .rankings else { return }
+            Task { await load(force: true) }
+        }
+        #if os(macOS)
+        .mastheadActions {
+            FeedRefreshButton(isLoading: isLoading) { app.requestFeedRefresh() }
+        }
+        #endif
     }
 
     private var header: some View {
@@ -128,39 +137,49 @@ struct RankingsView: View {
                 }
             }
 
-            ScrollView(.horizontal) {
-                HStack(spacing: 8) {
-                    ForEach(RankingPeriod.allCases) { option in
-                        Button {
-                            withAnimation(.easeOut(duration: 0.18)) {
-                                period = option
+            HStack(alignment: .center, spacing: 10) {
+                ScrollView(.horizontal) {
+                    HStack(spacing: 8) {
+                        ForEach(RankingPeriod.allCases) { option in
+                            Button {
+                                withAnimation(.easeOut(duration: 0.18)) {
+                                    period = option
+                                }
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: option.symbol)
+                                        .font(.system(size: 11, weight: .semibold))
+                                    Text(option.label)
+                                        .font(.system(size: 12.5, weight: .semibold))
+                                }
+                                .foregroundStyle(period == option ? Palette.cream : Palette.inkSecondary)
+                                .padding(.horizontal, 13)
+                                .frame(height: 36)
+                                .background(
+                                    Capsule().fill(period == option ? Palette.vermilionFill : Palette.surface.opacity(0.92))
+                                )
+                                .overlay(
+                                    Capsule().stroke(period == option ? Color.clear : Palette.lineStrong.opacity(0.55), lineWidth: 0.7)
+                                )
+                                .contentShape(Capsule())
+                                .minimumHitTarget()
                             }
-                        } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: option.symbol)
-                                    .font(.system(size: 11, weight: .semibold))
-                                Text(option.label)
-                                    .font(.system(size: 12.5, weight: .semibold))
-                            }
-                            .foregroundStyle(period == option ? Palette.cream : Palette.inkSecondary)
-                            .padding(.horizontal, 13)
-                            .frame(height: 36)
-                            .background(
-                                Capsule().fill(period == option ? Palette.vermilionFill : Palette.surface.opacity(0.92))
-                            )
-                            .overlay(
-                                Capsule().stroke(period == option ? Color.clear : Palette.lineStrong.opacity(0.55), lineWidth: 0.7)
-                            )
-                            .contentShape(Capsule())
+                            .buttonStyle(.plain)
+                            .macHoverRow(cornerRadius: 18)
+                            .accessibilityAddTraits(period == option ? .isSelected : [])
                         }
-                        .buttonStyle(.plain)
-                        .macHoverRow(cornerRadius: 18)
-                        .accessibilityAddTraits(period == option ? .isSelected : [])
                     }
+                    .padding(.vertical, 2)
                 }
-                .padding(.vertical, 2)
+                .pageScrollIndicators()
+
+                if !showsPageHeader, !entries.isEmpty {
+                    Text("\(filteredEntries.count) 部")
+                        .font(.system(size: 11.5, weight: .medium, design: .rounded))
+                        .foregroundStyle(Palette.inkSecondary)
+                        .fixedSize()
+                }
             }
-            .pageScrollIndicators()
 
             PageRule()
         }
@@ -191,6 +210,7 @@ struct RankingsView: View {
                 .background(Capsule().fill(genre == option ? Palette.vermilionSoft : Color.clear))
                 .overlay(Capsule().stroke(genre == option ? Palette.vermilion.opacity(0.22) : Palette.line.opacity(0.55), lineWidth: 0.6))
                 .contentShape(Capsule())
+                .minimumHitTarget()
         }
         .buttonStyle(.plain)
         .macHoverRow(cornerRadius: 16)

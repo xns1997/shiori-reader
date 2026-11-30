@@ -29,10 +29,10 @@ struct HomeView: View {
                 }
                 footer
             }
-            .padding(.horizontal, horizontalPadding)
+            .padding(.horizontal, PageLayout.gutter)
             .padding(.top, 18)
             .pageBottomInset()
-            .contentColumn(maxWidth: 1120)
+            .contentColumn(maxWidth: PageLayout.contentMaxWidth)
         }
         .pageScrollIndicators()
         .background(PaperBackdrop())
@@ -44,18 +44,19 @@ struct HomeView: View {
             availableWidth = width
         }
         .refreshable { await load(force: true) }
+        .onChange(of: app.feedRefreshToken) { _, _ in
+            guard app.selectedSection == .home else { return }
+            Task { await load(force: true) }
+        }
+        #if os(macOS)
+        .mastheadActions {
+            FeedRefreshButton(isLoading: isLoading) { app.requestFeedRefresh() }
+        }
+        #endif
         .task {
             guard !hasLoaded else { return }
             await load()
         }
-    }
-
-    private var horizontalPadding: CGFloat {
-        #if os(macOS)
-        32
-        #else
-        20
-        #endif
     }
 
     // MARK: Header

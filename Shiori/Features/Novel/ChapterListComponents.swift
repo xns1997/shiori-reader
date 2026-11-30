@@ -25,6 +25,14 @@ struct ChapterListRow: View {
     /// inset than the full-page lists.
     var horizontalPadding: CGFloat = 16
 
+    @ScaledMetric(relativeTo: .subheadline) private var titleSize: CGFloat = 13.5
+    @ScaledMetric(relativeTo: .caption2) private var secondarySize: CGFloat = 10.5
+    @ScaledMetric(relativeTo: .caption2) private var indexSize: CGFloat = 11
+    @ScaledMetric(relativeTo: .caption2) private var capsuleSize: CGFloat = 11
+    @ScaledMetric(relativeTo: .caption) private var selectionIconSize: CGFloat = 14
+    @ScaledMetric(relativeTo: .caption2) private var indexWidth: CGFloat = 33
+    @ScaledMetric(relativeTo: .caption2) private var selectionWidth: CGFloat = 18
+
     private var trimmedTranslatedTitle: String? {
         let title = translatedTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return title.isEmpty || title == chapter.title ? nil : title
@@ -44,25 +52,25 @@ struct ChapterListRow: View {
         HStack(spacing: 10) {
             if isSelecting {
                 Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                    .font(.system(size: 14))
+                    .font(.system(size: min(selectionIconSize, 20)))
                     .foregroundStyle(isSelected ? Palette.vermilion : Palette.inkTertiary)
-                    .frame(width: 18)
+                    .frame(width: min(selectionWidth, 26))
                     .accessibilityHidden(true)
             }
 
             Text(String(format: "%03d", chapter.index))
-                .font(.system(size: 11, weight: .medium, design: .monospaced))
+                .font(.system(size: min(indexSize, 17), weight: .medium, design: .monospaced))
                 .foregroundStyle(isCurrent ? Palette.vermilion : Palette.inkTertiary)
-                .frame(width: 33, alignment: .trailing)
+                .frame(width: min(indexWidth, 48), alignment: .trailing)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(primaryTitle)
-                    .font(.system(size: 13.5))
+                    .font(.system(size: min(titleSize, 24)))
                     .foregroundStyle(isCurrent ? Palette.vermilion : Palette.ink)
                     .lineLimit(2)
                 if let secondaryTitle {
                     Text(secondaryTitle)
-                        .font(.system(size: 10.5))
+                        .font(.system(size: min(secondarySize, 17)))
                         .foregroundStyle(Palette.inkTertiary)
                         .lineLimit(1)
                 }
@@ -73,7 +81,7 @@ struct ChapterListRow: View {
 
             if isCurrent {
                 Text("读到这里")
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(.system(size: min(capsuleSize, 14), weight: .semibold))
                     .foregroundStyle(Palette.vermilion)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 3)
@@ -96,19 +104,23 @@ struct ChapterListGroupHeader: View {
     var horizontalPadding: CGFloat = 16
     var verticalPadding: CGFloat = 9
 
+    @ScaledMetric(relativeTo: .caption) private var titleSize: CGFloat = 11.5
+    @ScaledMetric(relativeTo: .caption2) private var countSize: CGFloat = 11
+    @ScaledMetric(relativeTo: .caption2) private var chevronSize: CGFloat = 11
+
     var body: some View {
         HStack(spacing: 8) {
             Text(title)
-                .font(.system(size: 11.5, weight: .semibold))
+                .font(.system(size: min(titleSize, 15), weight: .semibold))
                 .foregroundStyle(Palette.inkSecondary)
                 .lineLimit(1)
             Text("\(count)")
-                .font(.system(size: 11, weight: .medium, design: .rounded))
+                .font(.system(size: min(countSize, 14), weight: .medium, design: .rounded))
                 .foregroundStyle(Palette.inkTertiary)
             Spacer(minLength: 0)
             if let isExpanded {
                 Image(systemName: "chevron.down")
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(.system(size: min(chevronSize, 15), weight: .semibold))
                     .foregroundStyle(Palette.inkTertiary)
                     .rotationEffect(.degrees(isExpanded ? 0 : -90))
             }
@@ -132,11 +144,13 @@ struct ChapterSelectionBar: View {
     let onCache: () -> Void
     let onTranslate: () -> Void
 
+    @ScaledMetric(relativeTo: .caption) private var labelSize: CGFloat = 11.5
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 Text(selection.isEmpty ? "点章节开始选择" : "已选 \(selection.count) 话")
-                    .font(.system(size: 11.5, weight: .medium))
+                    .font(.system(size: min(labelSize, 15), weight: .medium))
                     .foregroundStyle(Palette.inkSecondary)
                     .lineLimit(1)
                 Spacer(minLength: 4)
@@ -183,6 +197,10 @@ struct ChapterSelectionBar: View {
 struct ChapterBatchOperationCard: View {
     let operations: BatchLibraryOperations
 
+    @ScaledMetric(relativeTo: .caption) private var headlineSize: CGFloat = 12
+    @ScaledMetric(relativeTo: .caption2) private var detailSize: CGFloat = 11
+    @ScaledMetric(relativeTo: .caption2) private var actionSize: CGFloat = 11
+
     var body: some View {
         if operations.isRunning || operations.notice != nil {
             VStack(spacing: 8) {
@@ -192,18 +210,18 @@ struct ChapterBatchOperationCard: View {
                             ProgressView().controlSize(.small).tint(Palette.vermilion)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(operations.headline)
-                                    .font(.system(size: 12, weight: .semibold))
+                                    .font(.system(size: min(headlineSize, 15), weight: .semibold))
                                     .foregroundStyle(Palette.ink)
                                 if !operations.detail.isEmpty {
                                     Text(operations.detail)
-                                        .font(.system(size: 11))
+                                        .font(.system(size: min(detailSize, 14)))
                                         .foregroundStyle(Palette.inkSecondary)
                                         .lineLimit(1)
                                 }
                             }
                             Spacer(minLength: 8)
                             Button("取消") { operations.cancel() }
-                                .font(.system(size: 11, weight: .semibold))
+                                .font(.system(size: min(actionSize, 14), weight: .semibold))
                                 .foregroundStyle(Palette.vermilion)
                                 .buttonStyle(.plain)
                                 .disabled(operations.isCancelling)
@@ -219,16 +237,16 @@ struct ChapterBatchOperationCard: View {
                             .foregroundStyle(notice.isWarning ? Palette.vermilion : Palette.inkSecondary)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(notice.title)
-                                .font(.system(size: 12, weight: .semibold))
+                                .font(.system(size: min(headlineSize, 15), weight: .semibold))
                                 .foregroundStyle(Palette.ink)
                             Text(notice.detail)
-                                .font(.system(size: 11))
+                                .font(.system(size: detailSize))
                                 .foregroundStyle(Palette.inkSecondary)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                         Spacer(minLength: 8)
                         Button("关闭") { operations.dismissNotice() }
-                            .font(.system(size: 11, weight: .semibold))
+                            .font(.system(size: min(actionSize, 14), weight: .semibold))
                             .foregroundStyle(Palette.vermilion)
                             .buttonStyle(.plain)
                     }

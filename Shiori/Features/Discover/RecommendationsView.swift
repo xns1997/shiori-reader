@@ -48,10 +48,10 @@ struct RecommendationsView: View {
                     }
                 }
             }
-            .padding(.horizontal, 24)
+            .padding(.horizontal, PageLayout.gutter)
             .padding(.top, 18)
             .pageBottomInset()
-            .contentColumn(maxWidth: 1000)
+            .contentColumn(maxWidth: PageLayout.contentMaxWidth)
         }
         .pageScrollIndicators()
         .background(PaperBackdrop())

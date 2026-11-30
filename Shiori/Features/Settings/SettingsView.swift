@@ -485,7 +485,8 @@ struct SettingsLine: View {
                 Text(subtitle)
                     .font(.caption)
                     .foregroundStyle(Palette.inkSecondary)
-                    .lineLimit(2)
+                    .lineLimit(3)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 8)
             if let badge {

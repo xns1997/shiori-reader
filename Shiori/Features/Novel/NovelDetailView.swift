@@ -4,7 +4,6 @@ struct NovelDetailView: View {
     let novel: Novel
     @Environment(AppEnvironment.self) private var app
     @Environment(\.openURL) private var openURL
-    @Environment(\.dismiss) private var dismiss
 
     @State private var detail: NovelDetail?
     @State private var isLoading = true
@@ -28,6 +27,9 @@ struct NovelDetailView: View {
     @State private var isWide = false
     @State private var isScrolled = false
     @State private var availableWidth: CGFloat = 1_000
+
+    @ScaledMetric(relativeTo: .caption) private var languageLabelSize: CGFloat = 11.5
+    @ScaledMetric(relativeTo: .caption) private var languagePickerSize: CGFloat = 12.5
 
     private var currentNovel: Novel { detail?.novel ?? novel }
     private var shelfBook: ShelfBook? { app.library.book(code: novel.code) }
@@ -127,14 +129,17 @@ struct NovelDetailView: View {
             }
         }
         .navigationTitle("")
-        .navigationBarBackButtonHidden(true)
-        .hidesNavigationChrome()
         #if os(iOS)
+        // The detail page now uses the same system navigation bar as the TOC,
+        // settings and data pages; only the title fades in on scroll.
+        .navigationTitle(isScrolled ? currentNovel.title : "")
+        .inlineNavigationTitle()
+        .toolbar(.visible, for: .navigationBar)
         .toolbar(.hidden, for: .tabBar)
-        #endif
-        #if os(iOS)
-        .safeAreaInset(edge: .top, spacing: 0) {
-            detailTopBar
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                detailActionsMenu
+            }
         }
         #endif
         .mastheadTitle(isScrolled ? currentNovel.title : nil)
@@ -189,17 +194,6 @@ struct NovelDetailView: View {
         .onDisappear {
             downloadTask?.cancel()
         }
-        #if os(iOS)
-        .simultaneousGesture(
-            DragGesture(minimumDistance: 24)
-                .onEnded { value in
-                    guard value.startLocation.x < 28,
-                          value.translation.width > 90,
-                          abs(value.translation.height) < 90 else { return }
-                    dismiss()
-                }
-        )
-        #endif
         .overlay(alignment: .bottom) { bottomOverlay }
         .onChange(of: app.readerRequest) { _, request in
             // Handing over to the reader resets this page's transient UI: the
@@ -269,53 +263,6 @@ struct NovelDetailView: View {
         .help("作品操作")
         .accessibilityLabel("作品操作")
     }
-
-    #if os(iOS)
-    private var detailTopBar: some View {
-        HStack(spacing: 10) {
-            Button {
-                dismiss()
-            } label: {
-                Image(systemName: "chevron.left")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(Palette.inkSecondary)
-                    .frame(width: 40, height: 40)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(PressableStyle(scale: 0.92))
-            .help("返回")
-            .accessibilityLabel("返回")
-
-            Spacer()
-
-            detailActionsMenu
-        }
-        .overlay {
-            if isScrolled {
-                Text(currentNovel.title)
-                    .font(Typo.bookTitle(14))
-                    .foregroundStyle(Palette.ink)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .padding(.horizontal, 64)
-                    .transition(.opacity.combined(with: .move(edge: .top)))
-                    .accessibilityAddTraits(.isHeader)
-            }
-        }
-        .padding(.horizontal, 24)
-        .frame(height: 44)
-        .background(
-            Palette.paper
-                .opacity(isScrolled ? 0.94 : 0.97)
-                .ignoresSafeArea(edges: .top)
-                .shadow(color: .black.opacity(isScrolled ? 0.035 : 0), radius: 10, y: 3)
-        )
-        .overlay(alignment: .bottom) {
-            PageRule().opacity(isScrolled ? 0.32 : 0.6)
-        }
-        .animation(.easeOut(duration: 0.18), value: isScrolled)
-    }
-    #endif
 
     // MARK: Compositions
 
@@ -605,7 +552,7 @@ struct NovelDetailView: View {
                     .frame(width: 20)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("目标语言")
-                        .font(.system(size: 11.5, weight: .medium))
+                        .font(.system(size: min(languageLabelSize, 14), weight: .medium))
                         .foregroundStyle(Palette.ink)
                 }
                 Spacer(minLength: 8)
@@ -616,6 +563,9 @@ struct NovelDetailView: View {
                 }
                 .labelsHidden()
                 .pickerStyle(.menu)
+                .dynamicTypeSize(.large)
+                .font(.system(size: min(languagePickerSize, 15)))
+                .lineLimit(1)
                 .tint(Palette.vermilion)
                 .accessibilityLabel("目标语言")
             }
