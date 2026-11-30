@@ -349,7 +349,12 @@ struct RootView: View {
                 }
             }
             .onChange(of: sidebarFits) { _, fits in
-                if !fits, drawerPresented {
+                if fits {
+                    // Crossing into a wide window turns the drawer into a
+                    // persistent sidebar; do not let it reappear on the next
+                    // resize back to narrow.
+                    drawerPresented = false
+                } else if drawerPresented {
                     withAnimation(reduceMotion ? nil : .spring(response: 0.36, dampingFraction: 0.9)) {
                         drawerPresented = false
                     }
