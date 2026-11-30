@@ -154,7 +154,8 @@ struct NovelDetailView: View {
                     groups: detail.groups,
                     currentChapterIndex: currentChapterIndex,
                     novel: detail.novel,
-                    language: translationLanguage
+                    language: translationLanguage,
+                    operations: bookOps
                 )
                 #if os(iOS)
                 .toolbar(.visible, for: .navigationBar)

@@ -13,13 +13,15 @@ struct NovelTOCPage: View {
     let currentChapterIndex: Int
     let novel: Novel
     let language: TranslationLanguage
+    /// Owned by the work page so a run started here keeps reporting progress
+    /// after this page is popped, instead of continuing invisibly.
+    let operations: BatchLibraryOperations
 
     @Environment(AppEnvironment.self) private var app
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
     @State private var isSelecting = false
     @State private var selection = ChapterSelection()
-    @State private var operations = BatchLibraryOperations()
 
     private var filteredGroups: [ChapterGroup] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
