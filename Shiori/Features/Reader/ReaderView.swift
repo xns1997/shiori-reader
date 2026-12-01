@@ -1558,11 +1558,16 @@ struct ReaderScreen: View {
             target = Int(round(lastFraction * Double(max(0, newPages.count - 1))))
         }
         var alignedTarget = min(max(0, target), newPages.count - 1)
-        if metrics.pagesPerSpread > 1 {
+        // The comparison view always shows one page per slice, even on a wide
+        // canvas where the paged reader uses two-page spreads. Aligning its
+        // page to a spread boundary pushed the last page down one (the
+        // "previous chapter opens on the second-to-last page" bug).
+        let spread = viewModel.readingMode == .bilingual ? 1 : metrics.pagesPerSpread
+        if spread > 1 {
             let offset = min(max(0, pageOffset), max(0, newPages.count - 1))
             let relative = max(0, alignedTarget - offset)
             alignedTarget = min(
-                offset + (relative / metrics.pagesPerSpread) * metrics.pagesPerSpread,
+                offset + (relative / spread) * spread,
                 newPages.count - 1
             )
         }
@@ -2100,6 +2105,13 @@ struct BilingualReadingView: View {
 
     @State private var visiblePage: Int? = 0
     @State private var edgePull = ChapterEdgePullModel()
+    /// While a programmatic page change is animating, the ScrollView writes
+    /// intermediate values back through `visiblePage`. Accepting those values
+    /// retargets the scroll and can stop one page short (for example on a
+    /// chapter that should open at its last page), so they are ignored until
+    /// the requested page is actually reached.
+    @State private var isSyncingPage = false
+    @State private var pageSyncToken = UUID()
 
     private var theme: ReaderTheme { typography.theme }
 
@@ -2160,29 +2172,55 @@ struct BilingualReadingView: View {
             )
         }
         .onAppear {
-            visiblePage = clamped(pageIndex, count: pages.count)
+            syncPage(to: pageIndex, animated: false)
         }
         .onChange(of: visiblePage) { _, newValue in
             guard let newValue, pages.indices.contains(newValue) else { return }
+            if isSyncingPage {
+                // Clear the guard only once the requested page is on screen;
+                // a timeout in `syncPage` covers a scroll that never gets there.
+                if newValue == clamped(pageIndex, count: pages.count) {
+                    isSyncingPage = false
+                }
+                return
+            }
             if pageIndex != newValue {
                 pageIndex = newValue
                 onPageChanged(newValue, pages.count)
             }
         }
         .onChange(of: pageIndex) { _, newValue in
-            let target = clamped(newValue, count: pages.count)
-            guard visiblePage != target else { return }
-            withAnimation(.easeOut(duration: 0.18)) {
-                visiblePage = target
-            }
+            syncPage(to: newValue, animated: true)
         }
         .onChange(of: pages.count) { _, _ in
             edgePull.reset()
-            let target = clamped(pageIndex, count: pages.count)
-            if visiblePage != target { visiblePage = target }
+            syncPage(to: pageIndex, animated: false)
         }
         .onChange(of: chapter.index) { _, _ in
             edgePull.reset()
+        }
+    }
+
+    private func syncPage(to target: Int, animated: Bool) {
+        let target = clamped(target, count: pages.count)
+        guard visiblePage != target else {
+            isSyncingPage = false
+            return
+        }
+        let token = UUID()
+        pageSyncToken = token
+        isSyncingPage = true
+        if animated {
+            withAnimation(.easeOut(duration: 0.18)) {
+                visiblePage = target
+            }
+        } else {
+            visiblePage = target
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+            if pageSyncToken == token {
+                isSyncingPage = false
+            }
         }
     }
 
