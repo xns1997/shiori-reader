@@ -1426,9 +1426,9 @@ struct ReaderScreen: View {
 
     private func finishChapterTurnNow() {
         guard chapterTurn != nil else { return }
-        withAnimation(
-            reduceMotion ? .easeOut(duration: 0.2) : .spring(response: 0.36, dampingFraction: 0.9)
-        ) {
+        // Fade the sheet away instead of sliding it out: a second horizontal
+        // slide read as turning two pages.
+        withAnimation(reduceMotion ? .easeOut(duration: 0.2) : .easeOut(duration: 0.24)) {
             chapterTurn = nil
         }
     }
@@ -1437,9 +1437,9 @@ struct ReaderScreen: View {
         guard !reduceMotion else { return .opacity }
         switch direction {
         case .next:
-            return .asymmetric(insertion: .move(edge: .trailing), removal: .move(edge: .leading))
+            return .asymmetric(insertion: .move(edge: .trailing), removal: .opacity)
         case .previous:
-            return .asymmetric(insertion: .move(edge: .leading), removal: .move(edge: .trailing))
+            return .asymmetric(insertion: .move(edge: .leading), removal: .opacity)
         }
     }
 
