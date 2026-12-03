@@ -312,8 +312,35 @@ actor ChapterCache {
         }
     }
 
+    func saveMetadata(_ novel: Novel) {
+        let url = AppFiles.metadata.appendingPathComponent("\(AppFiles.safeCode(novel.code)).json")
+        do {
+            try JSONFile.save(novel, to: url)
+        } catch {
+            Self.report(error, context: "作品元数据缓存保存失败")
+        }
+    }
+
+    func loadMetadata(code: String) -> Novel? {
+        let url = AppFiles.metadata.appendingPathComponent("\(AppFiles.safeCode(code)).json")
+        do {
+            return try JSONFile.loadChecked(Novel.self, from: url)
+        } catch {
+            JSONFile.quarantine(url)
+            Self.report(error, context: "作品元数据缓存读取失败，已移开损坏文件")
+            return nil
+        }
+    }
+
     func clearTOC() throws {
         let contents = try fileManager.contentsOfDirectory(at: AppFiles.toc, includingPropertiesForKeys: nil)
+        for item in contents {
+            try fileManager.removeItem(at: item)
+        }
+    }
+
+    func clearMetadata() throws {
+        let contents = try fileManager.contentsOfDirectory(at: AppFiles.metadata, includingPropertiesForKeys: nil)
         for item in contents {
             try fileManager.removeItem(at: item)
         }

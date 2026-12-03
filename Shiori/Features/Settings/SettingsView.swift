@@ -64,6 +64,7 @@ struct SettingsView: View {
                     do {
                         try await app.chapterCache.removeAll()
                         try await app.chapterCache.clearTOC()
+                        try await app.chapterCache.clearMetadata()
                         app.chapterStatus.forgetAll()
                         app.showToast("章节缓存已清除", symbol: "trash")
                     } catch {

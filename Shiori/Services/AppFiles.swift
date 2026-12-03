@@ -97,7 +97,11 @@ enum AppFiles {
     static var chapters: URL { ensure(offlineRoot.appendingPathComponent("Chapters", isDirectory: true)) }
     static var chapterPins: URL { offlineRoot.appendingPathComponent("chapter-pins.json") }
     static var translations: URL { ensure(cacheRoot.appendingPathComponent("Translations", isDirectory: true)) }
-    static var toc: URL { ensure(cacheRoot.appendingPathComponent("TOC", isDirectory: true)) }
+    /// The TOC is part of offline content, not a disposable cache: without it
+    /// the cached chapters cannot be opened. Metadata is cached next to it so
+    /// a work page can be shown offline even when the API is unreachable.
+    static var toc: URL { ensure(offlineRoot.appendingPathComponent("TOC", isDirectory: true)) }
+    static var metadata: URL { ensure(offlineRoot.appendingPathComponent("Metadata", isDirectory: true)) }
 
     /// Call before creating any store. It is idempotent and migrates the old
     /// all-in-one Application Support layout to the split storage layout.
@@ -122,11 +126,27 @@ enum AppFiles {
         excludeFromBackup(models)
 
         // Disposable caches that came from the old all-in-one support folder.
-        for name in ["Translations", "TOC"] {
-            let source = supportRoot.appendingPathComponent(name, isDirectory: true)
-            let destination = cacheRoot.appendingPathComponent(name, isDirectory: true)
-            migrateDirectory(source, to: destination, fileManager: fm)
-        }
+        migrateDirectory(
+            supportRoot.appendingPathComponent("Translations", isDirectory: true),
+            to: cacheRoot.appendingPathComponent("Translations", isDirectory: true),
+            fileManager: fm
+        )
+
+        // TOCs used to live in Library/Caches, which the system may purge; a
+        // full offline download was useless once its TOC disappeared. Move
+        // both older layouts into the durable offline directory.
+        let tocTarget = offlineRoot.appendingPathComponent("TOC", isDirectory: true)
+        migrateDirectory(
+            supportRoot.appendingPathComponent("TOC", isDirectory: true),
+            to: tocTarget,
+            fileManager: fm
+        )
+        migrateDirectory(
+            cacheRoot.appendingPathComponent("TOC", isDirectory: true),
+            to: tocTarget,
+            fileManager: fm
+        )
+        _ = ensure(offlineRoot.appendingPathComponent("Metadata", isDirectory: true))
 
         // Offline chapters from both the original support layout and the
         // interim cache layout converge in the offline directory.

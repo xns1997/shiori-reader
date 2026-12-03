@@ -155,7 +155,7 @@ final class BatchLibraryOperations {
                         cachedChapters += 1
                     } else {
                         do {
-                            _ = try await app.repository.chapter(
+                            _ = try await app.repository.chapterWithRetry(
                                 novel: book.novel,
                                 index: chapter.index,
                                 fallbackTitle: chapter.title

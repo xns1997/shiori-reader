@@ -41,6 +41,7 @@ actor NovelRepository {
         var usingCachedTOC = false
         do {
             metadata = try await api.novel(code: novel.code)
+            await cache.saveMetadata(metadata)
         } catch {
             // Removed works (404/410) and changed payloads (decoding) must
             // surface. Other failures can use the cached TOC so offline reading
@@ -51,6 +52,11 @@ actor NovelRepository {
                 throw error
             }
             usingCachedTOC = true
+            if let saved = await cache.loadMetadata(code: novel.code) {
+                metadata = saved
+            } else {
+                await cache.saveMetadata(metadata)
+            }
         }
 
         var complete = false
@@ -106,7 +112,8 @@ actor NovelRepository {
     /// then refresh in the background.
     func cachedDetail(for novel: Novel) async -> NovelDetail? {
         guard let toc = await cache.loadTOC(code: novel.code), !toc.isEmpty else { return nil }
-        return NovelDetail(novel: novel, toc: toc)
+        let metadata = await cache.loadMetadata(code: novel.code) ?? novel
+        return NovelDetail(novel: metadata, toc: toc)
     }
 
     /// Whether a metadata failure may fall back to the cached TOC.
@@ -156,6 +163,30 @@ actor NovelRepository {
         return chapter
     }
 
+    /// Explicit cache/offline downloads retry a transient network or 429
+    /// failure up to three times. Normal reader navigation keeps its single
+    /// attempt so a dead connection can still fail fast.
+    func chapterWithRetry(novel: Novel, index: Int, fallbackTitle: String) async throws -> Chapter {
+        var lastError: Error?
+        for attempt in 1...3 {
+            if Task.isCancelled { throw CancellationError() }
+            do {
+                return try await chapter(
+                    novel: novel,
+                    index: index,
+                    fallbackTitle: fallbackTitle
+                )
+            } catch {
+                if error.isAppCancellation || Task.isCancelled { throw error }
+                lastError = error
+                if attempt < 3 {
+                    try? await Task.sleep(for: .milliseconds(attempt == 1 ? 600 : 1_200))
+                }
+            }
+        }
+        throw lastError ?? NarouError.empty
+    }
+
     nonisolated func prefetchChapter(novel: Novel, index: Int, fallbackTitle: String) {
         Task {
             _ = try? await chapter(novel: novel, index: index, fallbackTitle: fallbackTitle)
@@ -175,7 +206,11 @@ actor NovelRepository {
                 continue
             }
             do {
-                _ = try await self.chapter(novel: novel, index: chapter.index, fallbackTitle: chapter.title)
+                _ = try await chapterWithRetry(
+                    novel: novel,
+                    index: chapter.index,
+                    fallbackTitle: chapter.title
+                )
                 completed += 1
                 progress(completed, total)
             } catch {

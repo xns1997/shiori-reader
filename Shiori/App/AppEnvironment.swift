@@ -189,6 +189,16 @@ final class AppEnvironment {
             library.add(novel, status: status)
             showToast("已加入书架", symbol: "books.vertical.fill")
         }
+        // A shelf entry must not be only a row in library.json: cache the work
+        // metadata now and warm the TOC so the work page and reader can open
+        // offline. The add action itself stays instant; this runs in the
+        // background and fails quietly when the network is unavailable.
+        Task {
+            await chapterCache.saveMetadata(novel)
+            if await repository.cachedDetail(for: novel) == nil {
+                _ = try? await repository.detail(for: novel)
+            }
+        }
     }
 }
 

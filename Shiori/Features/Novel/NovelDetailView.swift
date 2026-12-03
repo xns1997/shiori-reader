@@ -13,6 +13,7 @@ struct NovelDetailView: View {
     @State private var tocQuery = ""
     @State private var loadToken = UUID()
     @State private var downloadProgress: (completed: Int, total: Int)?
+    @State private var failedDownloadChapters: [TOCChapter] = []
     /// Per-book batch runs (cache / translate). Batch management only does whole
     /// books; these are the "do a slice of this one work" paths.
     @State private var bookOps = BatchLibraryOperations()
@@ -1092,6 +1093,9 @@ struct NovelDetailView: View {
             if isSelectingChapters, !bookOps.isRunning, bookOps.notice == nil, let detail {
                 chapterSelectionBar(detail)
             }
+            if downloadProgress == nil, !failedDownloadChapters.isEmpty {
+                downloadRetryCard
+            }
             operationCard
         }
         .frame(maxWidth: 620)
@@ -1106,59 +1110,127 @@ struct NovelDetailView: View {
 
     private func startDownload(detail: NovelDetail) {
         guard downloadTask == nil, !detail.toc.isEmpty else { return }
-        downloadProgress = (0, detail.toc.count)
+        failedDownloadChapters = []
+        runDownload(detail: detail, chapters: detail.toc)
+    }
+
+    private func retryFailedDownloads() {
+        guard let detail, downloadTask == nil, !failedDownloadChapters.isEmpty else { return }
+        let chapters = failedDownloadChapters
+        failedDownloadChapters = []
+        runDownload(detail: detail, chapters: chapters)
+    }
+
+    private func runDownload(detail: NovelDetail, chapters: [TOCChapter]) {
+        guard downloadTask == nil, !chapters.isEmpty else { return }
+        let code = detail.novel.code
+        downloadProgress = (0, chapters.count)
         downloadTask = Task {
             await app.chapterCache.beginBulkCaching()
-            var failures = 0
-            for (index, chapter) in detail.toc.enumerated() {
+            var failed: [TOCChapter] = []
+            var consecutiveFailures = 0
+
+            for (index, chapter) in chapters.enumerated() {
                 if Task.isCancelled { break }
-                if !(await app.chapterCache.has(code: detail.novel.code, index: chapter.index)) {
-                    do {
-                        _ = try await app.repository.chapter(
-                            novel: detail.novel,
-                            index: chapter.index,
-                            fallbackTitle: chapter.title
-                        )
-                    } catch {
-                        failures += 1
-                    }
+                // `has` only proves a file exists; a truncated file still
+                // counts as cached and would be silently skipped. `load`
+                // verifies it (and quarantines it when corrupt).
+                let usable = await app.chapterCache.load(code: code, index: chapter.index) != nil
+                if usable {
+                    consecutiveFailures = 0
+                } else if await cacheChapter(detail: detail, chapter: chapter) {
+                    consecutiveFailures = 0
+                } else {
+                    failed.append(chapter)
+                    consecutiveFailures += 1
+                    // A dead network repeats the full timeout forever. Stop
+                    // after a few chapters and let the retry card take over.
+                    if consecutiveFailures >= 3 { break }
                 }
                 guard !Task.isCancelled else { break }
                 await MainActor.run {
-                    downloadProgress = (index + 1, detail.toc.count)
+                    downloadProgress = (index + 1, chapters.count)
                 }
             }
-            let cached = Set(await app.chapterCache.cachedIndexes(code: detail.novel.code))
+
+            // Also catch chapters skipped because the scan stopped early, or
+            // whose save disappeared; the retry list must reflect the real gap.
+            let cachedAfter = Set(await app.chapterCache.cachedIndexes(code: code))
+            let missing = chapters.filter { !cachedAfter.contains($0.index) }
+            for chapter in missing where !failed.contains(where: { $0.index == chapter.index }) {
+                failed.append(chapter)
+            }
+
             if !Task.isCancelled {
-                let requested = Set(detail.toc.map(\.index))
+                let requested = Set(chapters.map(\.index))
                 await app.chapterCache.pin(
-                    code: detail.novel.code,
-                    indexes: cached.intersection(requested)
+                    code: code,
+                    indexes: cachedAfter.intersection(requested)
                 )
                 await app.chapterCache.trimAutomaticCache()
-                await app.chapterStatus.reloadCachedIndexes(book: detail.novel.code)
-                if failures == 0 {
+                await app.chapterStatus.reloadCachedIndexes(book: code)
+                if failed.isEmpty {
                     app.showToast("已离线保存《\(detail.novel.title)》", symbol: "arrow.down.circle.fill")
+                } else {
+                    app.showToast("\(failed.count) 话未完成，可重试", symbol: "exclamationmark.triangle")
                 }
             } else {
-                await app.chapterStatus.reloadCachedIndexes(book: detail.novel.code)
+                await app.chapterStatus.reloadCachedIndexes(book: code)
                 // A cancelled download used to vanish without a word, so the user
                 // could not tell whether 12 or 120 chapters were saved.
-                app.showToast(
-                    "已取消下载 · 已保存 \(cached.count) 话",
-                    symbol: "xmark.circle"
-                )
+                app.showToast("已取消下载 · 已保存 \(cachedAfter.count) 话", symbol: "xmark.circle")
             }
+
             await app.chapterCache.endBulkCaching()
-            if failures > 0, !Task.isCancelled {
-                AppErrorReporter.shared.report(
-                    title: "部分章节缓存失败",
-                    message: "\(failures) / \(detail.toc.count) 话缓存失败，可再次点击“缓存全本”重试。"
-                )
+            await MainActor.run {
+                failedDownloadChapters = failed
+                downloadTask = nil
+                downloadProgress = nil
             }
-            downloadTask = nil
-            downloadProgress = nil
         }
+    }
+
+    /// One chapter, up to three attempts. The repository itself checks the
+    /// on-disk cache first, so a retry only touches the network when needed.
+    private func cacheChapter(detail: NovelDetail, chapter: TOCChapter) async -> Bool {
+        do {
+            _ = try await app.repository.chapterWithRetry(
+                novel: detail.novel,
+                index: chapter.index,
+                fallbackTitle: chapter.title
+            )
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    private var downloadRetryCard: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(Palette.vermilion)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("有 \(failedDownloadChapters.count) 话没有缓存完成")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Palette.ink)
+                Text("网络恢复后只重试这些章节。")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Palette.inkSecondary)
+            }
+            Spacer(minLength: 8)
+            Button("重试未完成") { retryFailedDownloads() }
+                .buttonStyle(SecondaryButtonStyle())
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(Palette.paper, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                .stroke(Palette.ink.opacity(0.08), lineWidth: 0.5)
+        }
+        .shadow(color: .black.opacity(0.08), radius: 14, y: 5)
+        .frame(maxWidth: 620)
     }
 
     private func compactNumber(_ value: Int) -> String {
