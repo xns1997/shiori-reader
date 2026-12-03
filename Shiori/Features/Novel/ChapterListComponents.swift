@@ -24,6 +24,14 @@ struct ChapterListRow: View {
     /// The inline list lives inside the page's own gutter, so it uses a smaller
     /// inset than the full-page lists.
     var horizontalPadding: CGFloat = 16
+    /// When set, the row reads the shared status store in its own body instead
+    /// of receiving a snapshot. The parent's `ForEach` can be lazily evaluated,
+    /// so a value passed from the parent would not update when a translation
+    /// finishes while the list is on screen.
+    var liveBookCode: String? = nil
+    var liveLanguage: TranslationLanguage? = nil
+
+    @Environment(AppEnvironment.self) private var app
 
     @ScaledMetric(relativeTo: .subheadline) private var titleSize: CGFloat = 13.5
     @ScaledMetric(relativeTo: .caption2) private var secondarySize: CGFloat = 10.5
@@ -33,8 +41,37 @@ struct ChapterListRow: View {
     @ScaledMetric(relativeTo: .caption2) private var indexWidth: CGFloat = 33
     @ScaledMetric(relativeTo: .caption2) private var selectionWidth: CGFloat = 18
 
+    private var resolvedTranslatedTitle: String? {
+        if let liveBookCode, let liveLanguage {
+            return app.chapterStatus.translatedTitle(
+                chapter.index,
+                book: liveBookCode,
+                language: liveLanguage
+            )
+        }
+        return translatedTitle
+    }
+
+    private var resolvedIsCached: Bool {
+        if let liveBookCode {
+            return app.chapterStatus.isCached(chapter.index, book: liveBookCode)
+        }
+        return isCached
+    }
+
+    private var resolvedIsTranslated: Bool {
+        if let liveBookCode, let liveLanguage {
+            return app.chapterStatus.isTranslated(
+                chapter.index,
+                book: liveBookCode,
+                language: liveLanguage
+            )
+        }
+        return isTranslated
+    }
+
     private var trimmedTranslatedTitle: String? {
-        let title = translatedTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let title = resolvedTranslatedTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return title.isEmpty || title == chapter.title ? nil : title
     }
 
@@ -77,7 +114,7 @@ struct ChapterListRow: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
-            ChapterStatusBadges(isTranslated: isTranslated, isCached: isCached)
+            ChapterStatusBadges(isTranslated: resolvedIsTranslated, isCached: resolvedIsCached)
 
             if isCurrent {
                 Text("读到这里")

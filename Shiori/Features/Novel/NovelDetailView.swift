@@ -897,7 +897,9 @@ struct NovelDetailView: View {
                 ),
                 isSelecting: isSelectingChapters,
                 isSelected: chapterSelection.contains(chapter.index),
-                horizontalPadding: 8
+                horizontalPadding: 8,
+                liveBookCode: currentNovel.code,
+                liveLanguage: translationLanguage
             )
         }
         .buttonStyle(.plain)

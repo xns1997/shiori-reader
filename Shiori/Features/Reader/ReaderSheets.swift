@@ -325,7 +325,9 @@ struct ReaderTOCDrawer: View {
                 isCached: isCached(chapter.index),
                 isTranslated: isTranslated(chapter.index),
                 isSelecting: isSelecting,
-                isSelected: selection.contains(chapter.index)
+                isSelected: selection.contains(chapter.index),
+                liveBookCode: viewModel.novel.code,
+                liveLanguage: viewModel.translationLanguage
             )
         }
         .buttonStyle(.plain)

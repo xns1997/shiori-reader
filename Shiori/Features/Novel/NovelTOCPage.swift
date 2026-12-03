@@ -199,7 +199,9 @@ struct NovelTOCPage: View {
                 isCached: app.chapterStatus.isCached(chapter.index, book: novel.code),
                 isTranslated: isTranslated(chapter.index),
                 isSelecting: isSelecting,
-                isSelected: selection.contains(chapter.index)
+                isSelected: selection.contains(chapter.index),
+                liveBookCode: novel.code,
+                liveLanguage: language
             )
         }
         .buttonStyle(.plain)
