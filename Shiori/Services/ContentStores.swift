@@ -194,9 +194,13 @@ actor ChapterCache {
 
     /// Keeps automatically cached chapters under the automatic limit.
     /// Pinned chapters are skipped entirely.
-    func trimAutomaticCache(limitBytes: Int64? = nil) {
+    func trimAutomaticCache(limitBytes: Int64? = nil, force: Bool = false) {
         let limit = limitBytes ?? CachePolicy.perStoreLimitBytes
         guard limit > 0 else { return }
+        // A trim scheduled before a bulk download must not evict chapters while
+        // that download is in flight. Explicit end-of-download trims pass
+        // force after the requested chapters have been pinned.
+        guard bulkCachingDepth == 0 || force else { return }
         trimTOCDirectory()
         guard let enumerator = fileManager.enumerator(
             at: root,

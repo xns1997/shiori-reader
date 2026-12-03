@@ -221,7 +221,7 @@ actor NovelRepository {
             let cached = Set(await cache.cachedIndexes(code: novel.code))
             let requested = Set(chapters.map(\.index))
             await cache.pin(code: novel.code, indexes: cached.intersection(requested))
-            await cache.trimAutomaticCache()
+            await cache.trimAutomaticCache(force: true)
         }
         await cache.endBulkCaching()
         if failures > 0, !Task.isCancelled {

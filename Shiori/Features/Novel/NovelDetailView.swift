@@ -1167,7 +1167,7 @@ struct NovelDetailView: View {
                     code: code,
                     indexes: cachedAfter.intersection(requested)
                 )
-                await app.chapterCache.trimAutomaticCache()
+                await app.chapterCache.trimAutomaticCache(force: true)
                 await app.chapterStatus.reloadCachedIndexes(book: code)
                 if failed.isEmpty {
                     app.showToast("已离线保存《\(detail.novel.title)》", symbol: "arrow.down.circle.fill")

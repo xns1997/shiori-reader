@@ -213,7 +213,7 @@ final class BatchLibraryOperations {
         }
 
         if !Task.isCancelled {
-            await app.chapterCache.trimAutomaticCache()
+            await app.chapterCache.trimAutomaticCache(force: true)
             for book in books {
                 await app.chapterStatus.reloadCachedIndexes(book: book.novel.code)
             }
@@ -627,7 +627,7 @@ final class BatchLibraryOperations {
                 code: book.novel.code,
                 indexes: existing.intersection(requested)
             )
-            await app.chapterCache.trimAutomaticCache()
+            await app.chapterCache.trimAutomaticCache(force: true)
             await app.chapterStatus.reloadCachedIndexes(book: book.novel.code)
         }
         await app.chapterCache.endBulkCaching()
