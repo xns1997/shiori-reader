@@ -200,21 +200,54 @@ final class ReaderViewModel {
         errorMessage = nil
         app.library.markOpened(code: novel.code)
 
-        do {
-            let detail = try await app.repository.detail(for: novel)
-            toc = detail.toc
-            app.library.updateNovel(detail.novel)
-            novel = app.library.book(code: detail.novel.code)?.novel ?? detail.novel
-
+        if let cached = await app.repository.cachedDetail(for: novel) {
+            // Open a cached book from disk immediately; refresh the metadata
+            // and TOC in the background instead of holding a spinner.
+            toc = cached.toc
+            app.library.updateNovel(cached.novel)
+            novel = app.library.book(code: cached.novel.code)?.novel ?? cached.novel
             if !toc.contains(where: { $0.index == currentChapterIndex }) {
                 currentChapterIndex = toc.first?.index ?? 1
             }
             desiredInitialPage = request.pageIndex
-            await loadChapter(index: currentChapterIndex, initialPage: request.pageIndex, isInitial: true)
-            Task { await app.chapterStatus.load(book: novel.code, language: translationLanguage) }
+            await loadChapter(
+                index: currentChapterIndex,
+                initialPage: request.pageIndex,
+                isInitial: true
+            )
+            Task { await self.refreshDetailAfterCachedStart() }
+        } else {
+            do {
+                let detail = try await app.repository.detail(for: novel)
+                toc = detail.toc
+                app.library.updateNovel(detail.novel)
+                novel = app.library.book(code: detail.novel.code)?.novel ?? detail.novel
+
+                if !toc.contains(where: { $0.index == currentChapterIndex }) {
+                    currentChapterIndex = toc.first?.index ?? 1
+                }
+                desiredInitialPage = request.pageIndex
+                await loadChapter(
+                    index: currentChapterIndex,
+                    initialPage: request.pageIndex,
+                    isInitial: true
+                )
+            } catch {
+                errorMessage = error.localizedDescription
+                isLoading = false
+            }
+        }
+        Task { await app.chapterStatus.load(book: novel.code, language: translationLanguage) }
+    }
+
+    private func refreshDetailAfterCachedStart() async {
+        do {
+            let detail = try await app.repository.detail(for: novel)
+            app.library.updateNovel(detail.novel)
+            novel = app.library.book(code: detail.novel.code)?.novel ?? detail.novel
+            toc = detail.toc
         } catch {
-            errorMessage = error.localizedDescription
-            isLoading = false
+            // The on-disk TOC and cached chapters remain usable.
         }
     }
 

@@ -41,9 +41,11 @@ actor NarouAPIClient {
             self.session = session
         } else {
             let configuration = URLSessionConfiguration.default
-            configuration.timeoutIntervalForRequest = 20
-            configuration.timeoutIntervalForResource = 40
-            configuration.waitsForConnectivity = true
+            configuration.timeoutIntervalForRequest = 15
+            configuration.timeoutIntervalForResource = 30
+            // Fail fast so a cached book can fall back to its on-disk TOC
+            // instead of waiting a minute for connectivity that never arrives.
+            configuration.waitsForConnectivity = false
             configuration.requestCachePolicy = .reloadRevalidatingCacheData
             configuration.urlCache = URLCache(memoryCapacity: 24 * 1024 * 1024,
                                               diskCapacity: 160 * 1024 * 1024)

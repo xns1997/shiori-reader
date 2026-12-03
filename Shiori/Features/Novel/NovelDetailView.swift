@@ -178,6 +178,11 @@ struct NovelDetailView: View {
             Text("阅读进度会一并移除；已缓存章节仍保留在设备上。")
         }
         .task {
+            // Show the cover, title and synopsis the list already supplied
+            // while the TOC request is in flight, instead of a blank skeleton.
+            if detail == nil {
+                detail = NovelDetail(novel: novel, toc: [])
+            }
             await load()
             #if DEBUG
             if ProcessInfo.processInfo.arguments.contains("-expandedTOC") {
@@ -709,10 +714,21 @@ struct NovelDetailView: View {
 
             let groups = filteredGroups(detail)
             if groups.isEmpty {
-                Text("没有匹配的章节。")
-                    .font(.system(size: 12))
-                    .foregroundStyle(Palette.inkTertiary)
-                    .padding(.vertical, 12)
+                Group {
+                    if isLoading && detail.toc.isEmpty {
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small)
+                            Text("正在加载目录…")
+                        }
+                    } else if detail.toc.isEmpty, errorMessage != nil {
+                        Text("目录暂时没有加载出来，可以重试。")
+                    } else {
+                        Text("没有匹配的章节。")
+                    }
+                }
+                .font(.system(size: 12))
+                .foregroundStyle(Palette.inkTertiary)
+                .padding(.vertical, 12)
             } else {
                 // Rendered inline in the page's own scroll view. A nested vertical
                 // ScrollView (the old `maxHeight: 760` one) made the chapter list
@@ -984,26 +1000,35 @@ struct NovelDetailView: View {
     private func load(refresh: Bool = false) async {
         let token = UUID()
         loadToken = token
-        isLoading = true
         errorMessage = nil
+
+        if !refresh, let cached = await app.repository.cachedDetail(for: novel) {
+            // A cached TOC is enough to show the work page instantly. Refresh
+            // from the network in the background and keep the cached content
+            // if that refresh fails.
+            guard loadToken == token else { return }
+            apply(cached)
+            isLoading = false
+            Task { await app.chapterStatus.load(
+                book: cached.novel.code,
+                language: app.bookTranslationSettings.language(for: cached.novel.code)
+            ) }
+            Task { await refreshFromNetwork(token: token) }
+            return
+        }
+
+        isLoading = true
         do {
             let loaded = try await app.repository.detail(for: novel, refresh: refresh)
             // The initial load, the ⋯ menu refresh and the retry card can all be
             // in flight at once; without this the older response could win.
             guard loadToken == token else { return }
-            detail = loaded
-            app.library.updateNovel(loaded.novel)
+            apply(loaded)
             await app.chapterStatus.load(
                 book: loaded.novel.code,
                 language: app.bookTranslationSettings.language(for: loaded.novel.code)
             )
             guard loadToken == token else { return }
-            if expandedGroups.isEmpty {
-                let currentGroup = loaded.chapter(at: currentChapterIndex)?.group
-                    ?? loaded.groups.first?.title
-                    ?? "正文"
-                expandedGroups = [currentGroup, loaded.groups.first?.title ?? "正文"]
-            }
             isLoading = false
         } catch {
             guard loadToken == token else { return }
@@ -1011,13 +1036,42 @@ struct NovelDetailView: View {
                 errorMessage = nil
             } else {
                 errorMessage = error.localizedDescription
+                if detail == nil {
+                    // Keep the metadata the list already carried so the page
+                    // still shows the cover, title and synopsis (and keeps the
+                    // add-to-shelf action usable) when the TOC request fails.
+                    detail = NovelDetail(novel: novel, toc: [])
+                }
             }
             isLoading = false
         }
     }
 
-    /// Translates a chosen slice of this work. Whole-library translation lives in
-    /// batch management; this keeps the per-book, per-range path available.
+    private func apply(_ loaded: NovelDetail) {
+        detail = loaded
+        app.library.updateNovel(loaded.novel)
+        if expandedGroups.isEmpty {
+            let currentGroup = loaded.chapter(at: currentChapterIndex)?.group
+                ?? loaded.groups.first?.title
+                ?? "正文"
+            expandedGroups = [currentGroup, loaded.groups.first?.title ?? "正文"]
+        }
+    }
+
+    private func refreshFromNetwork(token: UUID) async {
+        do {
+            let loaded = try await app.repository.detail(for: novel, refresh: false)
+            guard loadToken == token else { return }
+            apply(loaded)
+            await app.chapterStatus.load(
+                book: loaded.novel.code,
+                language: app.bookTranslationSettings.language(for: loaded.novel.code)
+            )
+        } catch {
+            // Keep the cached detail on screen; a manual refresh surfaces errors.
+        }
+    }
+
     private func startBookTranslation(_ scope: BatchTranslationScope) {
         guard !bookOps.isRunning else { return }
         guard app.modelStore.isInstalled else {

@@ -33,14 +33,24 @@ actor NovelRepository {
             return cached
         }
 
+        // Read the on-disk TOC before touching the network. A cached book must
+        // open immediately even when the network is slow or unreachable.
+        let cachedTOC = await cache.loadTOC(code: novel.code)
+
         var metadata = novel
+        var usingCachedTOC = false
         do {
             metadata = try await api.novel(code: novel.code)
         } catch {
-            // Offline grace only covers connectivity failures. A 404/410 means the
-            // work is gone, and a decoding failure means the payload shape changed;
-            // both must surface instead of presenting stale data as fresh.
-            if !Self.isOfflineError(error) { throw error }
+            // Removed works (404/410) and changed payloads (decoding) must
+            // surface. Other failures can use the cached TOC so offline reading
+            // still works even if the API is blocked or temporarily down.
+            guard Self.canUseCachedTOC(after: error),
+                  let cachedTOC,
+                  !cachedTOC.isEmpty else {
+                throw error
+            }
+            usingCachedTOC = true
         }
 
         var complete = false
@@ -48,6 +58,11 @@ actor NovelRepository {
         if metadata.isShortStory {
             toc = [TOCChapter(index: 1, title: metadata.title, updatedAt: metadata.updatedAt, group: nil)]
             complete = true
+        } else if usingCachedTOC, let cachedTOC {
+            // Do not wait for a second network request when the metadata
+            // request already failed: the whole point is to open the cache.
+            toc = cachedTOC
+            complete = isCompleteTOC(cachedTOC, for: metadata)
         } else {
             do {
                 let fetched = try await web.tableOfContents(for: metadata)
@@ -55,7 +70,7 @@ actor NovelRepository {
                 complete = isCompleteTOC(fetched, for: metadata)
                 if complete {
                     await cache.saveTOC(fetched, code: metadata.code)
-                } else if let saved = await cache.loadTOC(code: metadata.code),
+                } else if let saved = cachedTOC,
                           !saved.isEmpty,
                           isCompleteTOC(saved, for: metadata) {
                     // A cached TOC that covers the whole work beats a fresh partial
@@ -64,7 +79,7 @@ actor NovelRepository {
                     complete = true
                 }
             } catch {
-                if let saved = await cache.loadTOC(code: metadata.code), !saved.isEmpty {
+                if let saved = cachedTOC, !saved.isEmpty {
                     toc = saved
                     complete = isCompleteTOC(saved, for: metadata)
                 } else {
@@ -86,6 +101,29 @@ actor NovelRepository {
         return detail
     }
 
+    /// A detail assembled from the on-disk TOC without touching the network.
+    /// The reader and the detail page use it to open a cached book instantly,
+    /// then refresh in the background.
+    func cachedDetail(for novel: Novel) async -> NovelDetail? {
+        guard let toc = await cache.loadTOC(code: novel.code), !toc.isEmpty else { return nil }
+        return NovelDetail(novel: novel, toc: toc)
+    }
+
+    /// Whether a metadata failure may fall back to the cached TOC.
+    private nonisolated static func canUseCachedTOC(after error: Error) -> Bool {
+        if error is CancellationError { return false }
+        if error is DecodingError { return false }
+        if let narou = error as? NarouError {
+            switch narou {
+            case .http(404), .http(410), .decoding:
+                return false
+            default:
+                return true
+            }
+        }
+        return true
+    }
+
     /// A TOC is trustworthy when it lists every chapter the API reports. Some
     /// payloads omit the count, in which case any non-empty list is accepted.
     private func isCompleteTOC(_ toc: [TOCChapter], for novel: Novel) -> Bool {
@@ -93,18 +131,6 @@ actor NovelRepository {
         if novel.isShortStory { return true }
         guard novel.chapterCount > 0 else { return true }
         return toc.count >= novel.chapterCount
-    }
-
-    private nonisolated static func isOfflineError(_ error: Error) -> Bool {
-        guard let urlError = error as? URLError else { return false }
-        switch urlError.code {
-        case .notConnectedToInternet, .networkConnectionLost, .cannotConnectToHost,
-             .cannotFindHost, .dnsLookupFailed, .timedOut, .dataNotAllowed,
-             .internationalRoamingOff:
-            return true
-        default:
-            return false
-        }
     }
 
     func chapter(novel: Novel, index: Int, fallbackTitle: String, forceRefresh: Bool = false) async throws -> Chapter {
