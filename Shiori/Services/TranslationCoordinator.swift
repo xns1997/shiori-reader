@@ -149,7 +149,8 @@ final class TranslationCoordinator {
             try await backend.load(
                 modelURL: model.url,
                 contextLength: contextLength,
-                runtime: runtime
+                runtime: runtime,
+                variantID: model.variantID
             )
             modelStore.markReady()
             activity = .idle
@@ -166,6 +167,9 @@ final class TranslationCoordinator {
                    glossary: [String: String],
                    modelName: String) async throws -> ChapterTranslation {
         guard modelStore.model != nil else { throw TranslationError.noModel }
+        let performanceStart = Date()
+        let performanceVariantID = modelStore.model?.variantID
+        let performanceFamilyID = performanceVariantID.flatMap { ModelCatalog.variant(id: $0)?.familyID }
         let serial = generationSerial
         cancelled = false
         lastError = nil
@@ -243,6 +247,17 @@ final class TranslationCoordinator {
             activity = .finished
             progress = 1
             progressText = "翻译完成"
+            if let performanceVariantID, let performanceFamilyID {
+                PerformanceStore.shared.recordChapter(ChapterPerformanceSample(
+                    variantID: performanceVariantID,
+                    familyID: performanceFamilyID,
+                    sourceCharacters: chapter.characterCount,
+                    seconds: Date().timeIntervalSince(performanceStart),
+                    contextLength: contextLength,
+                    chipName: DevicePerformanceProfile.current.chipName,
+                    createdAt: .now
+                ))
+            }
             return ChapterTranslation(
                 novelCode: chapter.novelCode,
                 chapterIndex: chapter.index,

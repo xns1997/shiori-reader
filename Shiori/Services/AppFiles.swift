@@ -33,6 +33,7 @@ enum AppFiles {
     static var root: URL { supportRoot }
 
     static var library: URL { supportRoot.appendingPathComponent("library.json") }
+    static var performanceSamples: URL { supportRoot.appendingPathComponent("performance-samples.json") }
     static var legacyGlossary: URL { supportRoot.appendingPathComponent("glossary.json") }
     static var glossaries: URL { ensure(supportRoot.appendingPathComponent("Glossaries", isDirectory: true)) }
     static var publicGlossary: URL { glossaries.appendingPathComponent("public.json") }

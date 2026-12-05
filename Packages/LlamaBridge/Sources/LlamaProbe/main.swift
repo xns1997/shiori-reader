@@ -62,6 +62,10 @@ do {
     for (index, prompt) in prompts.enumerated() {
         let callStart = Date()
         let output = try runner.complete(userText: prompt, maxTokens: 512)
+        if let metrics = runner.lastMetrics {
+            print("PROMPT_TOKENS: \(metrics.promptTokens)  OUTPUT_TOKENS: \(metrics.outputTokens)")
+            print("PREFILL_TPs: \(String(format: "%.1f", metrics.prefillTokensPerSecond))  DECODE_TPs: \(String(format: "%.1f", metrics.decodeTokensPerSecond))")
+        }
         print("CALL_\(index + 1)_SECONDS: \(String(format: "%.1f", Date().timeIntervalSince(callStart)))")
         print("--- OUTPUT \(index + 1) ---")
         print(output)

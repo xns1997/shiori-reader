@@ -74,6 +74,38 @@ public struct LlamaSampling: Sendable, Equatable {
     )
 }
 
+/// Timing and token counts for one completion. These are measured values from
+/// the llama.cpp call itself, not estimates.
+public struct LlamaMetrics: Sendable, Equatable {
+    public var promptTokens: Int
+    public var outputTokens: Int
+    public var prefillSeconds: Double
+    public var decodeSeconds: Double
+    public var modelLoadSeconds: Double
+
+    public var prefillTokensPerSecond: Double {
+        guard prefillSeconds > 0 else { return 0 }
+        return Double(promptTokens) / prefillSeconds
+    }
+
+    public var decodeTokensPerSecond: Double {
+        guard decodeSeconds > 0 else { return 0 }
+        return Double(outputTokens) / decodeSeconds
+    }
+
+    public init(promptTokens: Int,
+                outputTokens: Int,
+                prefillSeconds: Double,
+                decodeSeconds: Double,
+                modelLoadSeconds: Double) {
+        self.promptTokens = promptTokens
+        self.outputTokens = outputTokens
+        self.prefillSeconds = prefillSeconds
+        self.decodeSeconds = decodeSeconds
+        self.modelLoadSeconds = modelLoadSeconds
+    }
+}
+
 public struct LlamaModelOptions: Sendable, Equatable {
     public var promptStyle: LlamaPromptStyle
     public var sampling: LlamaSampling
@@ -114,6 +146,8 @@ public final class LlamaRunner: @unchecked Sendable {
     public private(set) var modelPath: String = ""
     public private(set) var contextLength: Int = 0
     public private(set) var modelName: String = ""
+    public private(set) var loadSeconds: Double = 0
+    public private(set) var lastMetrics: LlamaMetrics?
 
     private static let backendInitialization: Void = {
         llama_backend_init()
@@ -126,6 +160,7 @@ public final class LlamaRunner: @unchecked Sendable {
                 batchSize: Int = 512,
                 options: LlamaModelOptions = .default) throws {
         _ = Self.backendInitialization
+        let loadStart = Date()
         let resolvedContextLength = min(max(256, contextLength), 1_048_576)
         self.modelPath = modelPath
         self.contextLength = resolvedContextLength
@@ -193,6 +228,7 @@ public final class LlamaRunner: @unchecked Sendable {
         let capacity = Int32(resolvedBatchSize)
         batch = llama_batch_init(capacity, 0, 1)
         batchCapacity = capacity
+        loadSeconds = Date().timeIntervalSince(loadStart)
     }
 
     deinit {
@@ -253,6 +289,7 @@ public final class LlamaRunner: @unchecked Sendable {
             throw LlamaError.modelLoad("模型尚未加载")
         }
         resetCancellation()
+        lastMetrics = nil
 
         guard let memory = llama_get_memory(context) else {
             throw LlamaError.contextCreation
@@ -309,6 +346,7 @@ public final class LlamaRunner: @unchecked Sendable {
         let batchSize = Int(batchCapacity)
 
         // Evaluate the prompt in chunks that fit the logical batch.
+        let prefillStart = Date()
         var cursor = 0
         while cursor < tokens.count {
             // Prompt evaluation is the longest single phase on a phone; without
@@ -332,10 +370,12 @@ public final class LlamaRunner: @unchecked Sendable {
             cursor += take
         }
 
+        let prefillSeconds = Date().timeIntervalSince(prefillStart)
         var outputBytes = [UInt8]()
         outputBytes.reserveCapacity(outputBudget * 3)
         var produced = 0
         var position = tokens.count
+        let decodeStart = Date()
 
         guard let sampler = makeSampler() else {
             throw LlamaError.contextCreation
@@ -403,6 +443,13 @@ public final class LlamaRunner: @unchecked Sendable {
             result = result.replacingOccurrences(of: "<|im_start|>assistant", with: "")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
         }
+        lastMetrics = LlamaMetrics(
+            promptTokens: tokens.count,
+            outputTokens: produced,
+            prefillSeconds: prefillSeconds,
+            decodeSeconds: Date().timeIntervalSince(decodeStart),
+            modelLoadSeconds: loadSeconds
+        )
         guard !result.isEmpty else { throw LlamaError.emptyOutput }
         return result
     }

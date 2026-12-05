@@ -232,6 +232,29 @@ struct ModelRuntime: Hashable, Sendable {
 
 // MARK: - Variants and families
 
+/// Static architecture facts used by the performance estimator. These are
+/// deliberately separate from runtime measurements: they describe the model,
+/// while calibration describes this device's actual throughput.
+struct ModelArchitecture: Hashable, Sendable {
+    var layerCount: Int
+    /// Layers that keep a growing KV cache. Hybrid models only have a handful
+    /// of full-attention layers; linear/recurrent layers keep constant state.
+    var attentionLayers: Int
+    var kvHeads: Int
+    var headDim: Int
+    var totalParametersB: Double
+    var activeParametersB: Double
+    var kvElementBytes: Int = 2
+
+    var isMoE: Bool { activeParametersB < totalParametersB * 0.9 }
+    var activeParameterShare: Double { activeParametersB / totalParametersB }
+
+    /// FP16 K + V for one token across every full-attention layer.
+    var kvBytesPerToken: Int {
+        attentionLayers * kvHeads * headDim * 2 * kvElementBytes
+    }
+}
+
 struct ModelVariant: Identifiable, Hashable, Sendable {
     var id: String
     var familyID: String
@@ -243,6 +266,7 @@ struct ModelVariant: Identifiable, Hashable, Sendable {
     var files: [ModelFile]
     var requirement: ModelRequirement
     var runtime: ModelRuntime
+    var architecture: ModelArchitecture? = nil
 
     var totalBytes: Int64 {
         files.reduce(0) { $0 + $1.byteCount }
@@ -442,7 +466,15 @@ enum ModelCatalog {
                     recommendedMemoryGB: 0,
                     note: nil
                 ),
-                runtime: .chatMLGreedy
+                runtime: .chatMLGreedy,
+                architecture: ModelArchitecture(
+                    layerCount: 24,
+                    attentionLayers: 6,
+                    kvHeads: 2,
+                    headDim: 256,
+                    totalParametersB: 2,
+                    activeParametersB: 2
+                )
             )
         }
 
@@ -627,7 +659,15 @@ enum ModelCatalog {
                 recommendedMemoryGB: recommendedMemoryGB,
                 note: "需要 \(minimumMemoryGB) GB 以上内存"
             ),
-            runtime: .miniCPM5
+            runtime: .miniCPM5,
+            architecture: ModelArchitecture(
+                layerCount: 42,
+                attentionLayers: 42,
+                kvHeads: 2,
+                headDim: 128,
+                totalParametersB: 2.5,
+                activeParametersB: 2.5
+            )
         )
     }
 
@@ -655,7 +695,15 @@ enum ModelCatalog {
                 recommendedMemoryGB: recommendedMemoryGB,
                 note: "需要 macOS 与 \(minimumMemoryGB) GB 以上内存"
             ),
-            runtime: .qwen4
+            runtime: .qwen4,
+            architecture: ModelArchitecture(
+                layerCount: 40,
+                attentionLayers: 10,
+                kvHeads: 2,
+                headDim: 256,
+                totalParametersB: 35,
+                activeParametersB: 3
+            )
         )
     }
 }

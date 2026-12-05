@@ -14,6 +14,7 @@ actor LocalLlamaBackend {
     private var loadedPath: String?
     private var loadedContextLength: Int = 0
     private var loadedRuntime: ModelRuntime?
+    private var loadedVariantID: String?
     private var budget: InferenceBudget?
 
     var isLoaded: Bool {
@@ -37,7 +38,10 @@ actor LocalLlamaBackend {
         #endif
     }
 
-    func load(modelURL: URL, contextLength: Int = 8_192, runtime: ModelRuntime) throws {
+    func load(modelURL: URL,
+              contextLength: Int = 8_192,
+              runtime: ModelRuntime,
+              variantID: String? = nil) throws {
         #if canImport(LlamaBridge)
         if loadedPath == modelURL.path,
            loadedContextLength == contextLength,
@@ -60,6 +64,7 @@ actor LocalLlamaBackend {
         loadedPath = modelURL.path
         loadedContextLength = contextLength
         loadedRuntime = runtime
+        loadedVariantID = variantID
         budget = currentBudget
         #else
         throw TranslationError.engineUnavailable
@@ -113,6 +118,23 @@ actor LocalLlamaBackend {
             userText: prompt,
             maxTokens: maxTokens
         )
+        if let metrics = runner.lastMetrics,
+           let variantID = loadedVariantID,
+           let variant = ModelCatalog.variant(id: variantID) {
+            let sample = GenerationPerformanceSample(
+                variantID: variantID,
+                familyID: variant.familyID,
+                contextLength: loadedContextLength,
+                promptTokens: metrics.promptTokens,
+                outputTokens: metrics.outputTokens,
+                prefillSeconds: metrics.prefillSeconds,
+                decodeSeconds: metrics.decodeSeconds,
+                loadSeconds: metrics.modelLoadSeconds,
+                chipName: DevicePerformanceProfile.current.chipName,
+                createdAt: .now
+            )
+            await PerformanceStore.shared.record(sample)
+        }
         if currentBudget.cooldown > .zero, !Task.isCancelled {
             try? await Task.sleep(for: currentBudget.cooldown)
         }
@@ -132,6 +154,7 @@ actor LocalLlamaBackend {
         loadedPath = nil
         loadedContextLength = 0
         loadedRuntime = nil
+        loadedVariantID = nil
         budget = nil
         #endif
     }

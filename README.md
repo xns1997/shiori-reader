@@ -24,6 +24,7 @@ git clone https://github.com/xns1997/shiori-reader.git
 - 阅读排版可调：字号、行距、明朝 / 黑体、和纸 / 素白 / 墨夜 / 青瓷主题
 - 本地 GGUF 翻译（默认 `Index-Translate-2B.Q4_K_M.gguf`），原文 / 译文 / 左右对照三种阅读模式；Index-Translate 2B 的 12 个量化档位（0.99–3.90 GB）在应用内自行下载、切换、删除，切换时先备新再删旧
 - 多模型管理：Index-Translate 2B / MiniCPM5 2B / Qwen4-35B-A3B / 本地 GGUF；顶部模型 chip + 版本意图 chip 二级筛选，模型说明收进详情弹层，版本行显示体积、分片数与本机兼容性，支持多分片后台下载、断点续传与整体校验
+- 性能估算：模型详情按「权重 + KV + 运行时」估算峰值内存，并给出首次加载、解码速度与每章耗时；翻译后自动用本机 token 指标与章节耗时校准，标出实测 / 同族 / 规格三档置信度与误差范围
 - 翻译中断可恢复：翻译途中被闪退/强制退出打断时，会在作品页提示「上次翻译被中断」，可一键从头重译那几话（不续接半成品输出）
 - 翻译操作与进度合并成阅读器右下角的一个胶囊：空闲时是「翻译本章 / 翻译下一话」，翻译中变成单条进度，显示第几话、已完成 / 总数与还剩多少话，并可随时取消（批量选择的多章任务同样在这里报进度）
 - 书名与章节标题独立翻译：术语表建立后先翻译本章标题，首次翻译时生成独立书名译名；原文标题始终保留，译文 / 对照模式的标题栏与目录显示译名
@@ -178,6 +179,7 @@ struct ChapterTranslation: Codable {
 - **设备评估**：读取 CPU 性能核/能效核、内存、可用存储、热状态和低电量模式；默认上下文长度与缓存上限按设备档位选择。
 - **模型**（不进入 iCloud 备份）：Index-Translate 2B 约 1.31 GB；MiniCPM5 2B 约 1.56–5.04 GB；Qwen4-35B-A3B 单个版本约 27.86–49.00 GB。macOS 放在 `~/Documents/Models`，方便同一份 GGUF 给其他工具使用；iOS / iPadOS 放在 `Application Support/Shiori/Models`，这是 App 自管数据的官方位置。移动设备删除 App 时，系统会连同该容器一起删除导入或下载的模型；macOS 的 `~/Documents/Models` 属于用户文件，卸载 App 不会自动删除。
 - **可清理缓存**（`Library/Caches/Shiori`，不备份）：译文、TOC、模型下载暂存等可重新生成的缓存。
+- **性能样本**（`Application Support/Shiori/performance-samples.json`）：本机生成的 token 速度与章节耗时，仅用于估算校准，不上传；删除后回到规格估算。
 - 旧版本的章节 / 译文 / TOC 会在升级后自动迁移到对应目录；macOS 旧模型会从 Application Support 迁移到 `~/Documents/Models`。原 `glossary.json` 拆分后保留为 `glossary.migrated.json`。
 - 模型下载暂存于 `Library/Caches/Shiori/ModelStaging`；取消或失败会保留已下载分片与续传数据，只有全部分片校验通过后才安装；安装失败的临时文件不会留下半个「已安装」版本。
 
@@ -200,6 +202,7 @@ struct ChapterTranslation: Codable {
 
 - 模型目录由 `ModelCatalog` 驱动：当前包含 Index-Translate 2B（12 个量化档位，0.99–3.90 GB）、MiniCPM5 2B（官方 GGUF，Q4_K_M / Q8_0 / F16，1.56–5.04 GB，全平台）与 Qwen4-35B-A3B（官方 GGUF，3 个版本，27.86–49.00 GB，仅 macOS）。
 - 模型页采用「模型 → 版本」二级筛选：一级是紧凑模型 chip，二级 chip 按「全部 / 已安装 / 省空间 / 均衡 / 高精度」筛选版本；模型简介、许可、兼容性列表与链接收进信息按钮弹层，主页面只保留当前模型、版本列表和一行设备 / 隐私摘要。版本行显示体积、分片数和本机兼容性。
+- 模型详情里的「性能估算」显示峰值内存（权重 + KV + 运行时）、首次加载、解码 tok/s 与每章耗时；初始用设备档位估算，之后用真实生成 token 指标和整章耗时校准。详见 [性能估算](wiki/性能估算.md)。
 - MiniCPM5 2B 是面向端侧的中英双语通用模型：Q4_K_M 1.56 GB（4 GB 内存起，建议 6 GB）、Q8_0 2.68 GB（6 GB 起，建议 8 GB）、F16 5.04 GB（8 GB 起，建议 12 GB）；iPhone、iPad、Mac 均可运行，默认推荐 Q4_K_M。
 - Qwen4 仅支持 macOS：Q2_K 需 32 GB 内存，Q4_K_M 需 48 GB，Q8_0 需 64 GB；建议内存分别为 48 / 64 / 96 GB。低于最低内存显示「内存不足」，达到最低但低于建议值显示「内存紧张」；iPhone / iPad 只显示「仅 macOS」。
 - Qwen4 每个版本由 3 个 GGUF 分片组成，下载时按顺序拉取并显示聚合进度；取消后已完成分片会保留，重试或切换下载源时无需从 0 开始。MiniCPM5 2B 与 Index-Translate 为单文件版本。
