@@ -91,6 +91,11 @@ final class TranslationCoordinator {
     var contextLength: Int = UserDefaults.standard.object(forKey: "translation.contextLength") as? Int ?? TranslationCoordinator.defaultContextLength {
         didSet {
             UserDefaults.standard.set(contextLength, forKey: "translation.contextLength")
+            if contextLength != oldValue {
+                // A loaded runner keeps its old context; mark it stale so the
+                // next translation reloads at the newly selected length.
+                modelStore.loadState = .idle
+            }
         }
     }
 

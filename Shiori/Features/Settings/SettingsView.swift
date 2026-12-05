@@ -660,6 +660,9 @@ struct ModelSettingsView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 currentModelStrip
+                if app.modelStore.model != nil {
+                    contextControl
+                }
                 familyPicker
                 if showsDownloadCard {
                     downloadStatusCard
@@ -955,21 +958,57 @@ struct ModelSettingsView: View {
         )
     }
 
+    private var contextControl: some View {
+        HStack(spacing: 6) {
+            Text("上下文长度")
+                .font(.system(size: 10.5))
+                .foregroundStyle(Palette.inkSecondary)
+            Spacer(minLength: 8)
+            Menu {
+                ForEach(contextOptions, id: \.self) { value in
+                    Button {
+                        app.translation.contextLength = value
+                    } label: {
+                        Text((app.translation.contextLength == value ? "✓ " : "   ") + contextLabel(value))
+                    }
+                }
+            } label: {
+                HStack(spacing: 3) {
+                    Text(contextLabel(app.translation.contextLength))
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.system(size: 8, weight: .semibold))
+                }
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(Palette.vermilion)
+                .padding(.horizontal, 9)
+                .frame(height: 28)
+                .background(Capsule().fill(Palette.vermilionSoft))
+                .overlay(
+                    Capsule().stroke(Palette.vermilion.opacity(0.22), lineWidth: 0.6)
+                )
+                .contentShape(Capsule())
+                .minimumHitTarget()
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .disabled(app.translation.activity.isBusy || app.modelStore.loadState == .loading)
+            .accessibilityLabel("上下文长度")
+        }
+        .padding(.horizontal, 2)
+    }
+
+    private func contextLabel(_ value: Int) -> String {
+        switch value {
+        case 4096: "4K（短）"
+        case 8192: "8K（标准）"
+        case 16384: "16K（长文）"
+        case 32768: "32K（超长）"
+        default: "\(value)"
+        }
+    }
+
     @ViewBuilder
     private func currentModelMenu(_ model: InstalledModel) -> some View {
-        Text("上下文长度")
-        ForEach(contextOptions, id: \.self) { value in
-            Button {
-                app.translation.contextLength = value
-            } label: {
-                if app.translation.contextLength == value {
-                    Label("\(value)", systemImage: "checkmark")
-                } else {
-                    Text("\(value)")
-                }
-            }
-        }
-        Divider()
         Button("查看版本") { focusCurrentModel(model) }
     }
 
