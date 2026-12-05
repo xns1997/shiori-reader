@@ -257,6 +257,25 @@ AGENTS.md       智能体 / 贡献者约定（版本号、发布流程、文档�
 
 提交前按 [AGENTS.md](AGENTS.md) 的「每次更新的交付铁律」逐项检查：`.gitignore`、README、wiki、截图、第三方披露、版本号与双平台构建；不再接受「代码先行、文档截图后补」。
 
+测试时同一时刻只允许一个目标：一台模拟器 **或** 一个 Mac 测试窗口，不能同时开多个。先清理再运行：
+
+```bash
+xcrun simctl shutdown all
+Scripts/test-hygiene.sh preflight mac   # 或 preflight sim
+Scripts/test-hygiene.sh memory Shiori   # 记录 vmmap + footprint；加 --leaks 做泄漏检查
+```
+
+内存检查至少覆盖启动稳定后与一次主要交互后；全面检查再用 Instruments：
+
+```bash
+xcrun xctrace record --template 'Allocations' --attach <pid> --time-limit 30s --output Build/logs/alloc.trace --no-prompt
+xcrun xctrace record --template 'Leaks' --attach <pid> --time-limit 15s --output Build/logs/leaks.trace --no-prompt
+xcrun xctrace export --input Build/logs/alloc.trace --xpath '/trace-toc/run[@number="1"]/tracks/track[@name="Allocations"]/details/detail[@name="Statistics"]'
+xcrun xctrace export --input Build/logs/leaks.trace --xpath '/trace-toc/run[@number="1"]/tracks/track[@name="Leaks"]/details/detail[@name="Leaks"]'
+```
+
+发现应用自身泄漏或持续增长必须先修复；系统框架噪声要在提交说明里注明。
+
 要求：
 
 - Xcode 27+

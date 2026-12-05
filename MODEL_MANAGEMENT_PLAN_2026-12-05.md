@@ -333,3 +333,20 @@ Reasoning effort is set to off.<|im_end|>
 调研参考仅用于约束和代码结构：[V&A Marber Grid](https://www.vam.ac.uk/archives/unit/ARC5609)、[Penguin Modern Classics](https://www.penguin.co.uk/discover/articles/penguin-modern-classics-design)、[Visual Complexity 封面可读性](https://visualcomplexity.com/the-visual-language-of-books/)、[anotum/covers 的确定性哈希分层](https://github.com/anotum/covers)、[W3C 日文竖排要求](https://www.w3.org/2007/02/japanese-layout/docs/aligned/japanese-layout-requirements-ja.html#3)。
 
 版本号 `1.12.0`。
+
+## 16. 测试环境唯一与 Instruments 内存检查
+
+新增 `Scripts/test-hygiene.sh`：
+
+- `preflight mac`：0 台已启动模拟器 + 恰好 1 个 Mac 测试窗口；
+- `preflight sim`：恰好 1 台已启动模拟器 + 0 个 Mac 测试窗口；
+- `memory`：采集 `vmmap -summary` 与 `footprint`，写 `Build/logs/`；
+- 全面检查要求再用 Instruments 的 `Allocations` + `Leaks`，导出 `Statistics` / `Leaks` 表。
+
+本轮 1.12.1 实测（Mac，封面 / 书架 / 首页交互）：
+
+- Allocations：启动稳定 persistent 40.6 MB；交互峰值 83.0 MB；静置回落到 50.0 MB；
+- 再两轮切换后 persistent 55.3 MB，但 persistent object count 稳定在约 24.8 万，未出现无界增长；
+- Leaks：416 个 / 19,936 B，全部落在无 responsible library / frame 的系统 XPC / AppIntents 噪声，交互前后数量不变，未见应用代码泄漏信号。
+
+版本号 `1.12.1`。

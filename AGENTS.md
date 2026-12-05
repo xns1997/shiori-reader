@@ -39,10 +39,30 @@
 - 需要展示全文的许可证要打包进 App（`Shiori/Resources/Licenses/`），并同步 `THIRD_PARTY_NOTICES.md` 与仓库根目录 `Licenses/`。
 - 不允许只在 README 或 commit message 里提一句，而 App 内「关于」没有披露。
 
-### 6. 提交前检查
+### 6. 测试环境唯一
+- 同一时刻只允许一个被测目标：一台已启动模拟器，**或**一个 Mac 测试窗口；不能同时开多台模拟器、多个 Shiori 进程或多个测试窗口。
+- 测试 / 截图前先清理：`xcrun simctl shutdown all`，并关闭多余 Shiori 实例；只启动一个目标。
+- 运行 `Scripts/test-hygiene.sh preflight mac` 或 `Scripts/test-hygiene.sh preflight sim`，必须通过后才开始 UI 操作或截图。
+- 测试结束关闭该目标；不要留下后台模拟器或测试窗口。
+
+### 7. 内存检查
+- 涉及 UI、列表、图片 / 封面、模型、缓存、长任务的改动，测试时必须做内存检查；只跑构建不算完成。
+- 至少记录两个点：启动稳定后、完成一次主要交互后。看 `vmmap` 的 Physical footprint / peak 与 `footprint` 的 dirty 是否异常增长、是否在重复操作后不回落。
+- 基础采集用 `Scripts/test-hygiene.sh memory <pid|进程名>`；全面检查必须再用 Instruments 跑 **Allocations + Leaks**，记录启动后、交互峰值、静置回落三组数据。
+- Instruments CLI 示例：
+  ```bash
+  xcrun xctrace record --template 'Allocations' --attach <pid> --time-limit 30s --output Build/logs/alloc.trace --no-prompt
+  xcrun xctrace record --template 'Leaks' --attach <pid> --time-limit 15s --output Build/logs/leaks.trace --no-prompt
+  xcrun xctrace export --input Build/logs/alloc.trace --xpath '/trace-toc/run[@number="1"]/tracks/track[@name="Allocations"]/details/detail[@name="Statistics"]'
+  xcrun xctrace export --input Build/logs/leaks.trace --xpath '/trace-toc/run[@number="1"]/tracks/track[@name="Leaks"]/details/detail[@name="Leaks"]'
+  ```
+- `leaks` 输出要先区分应用代码与系统框架噪声；应用自身泄漏、反复打开关闭持续增长必须修复后再提交，系统框架噪声在提交说明中注明。
+- 在最终回复或 commit 说明里写出基线 / 峰值 / 静置值，以及是否发现应用代码泄漏。
+
+### 8. 提交前检查
 - 版本号按改动级别递增；`CURRENT_PROJECT_VERSION` 只在分发时 +1。
 - macOS 与 iOS 均构建通过；`git diff --check` 无空白错误。
-- 逐项确认：`.gitignore` / README / wiki / 截图 / 关于披露 / 版本 / 构建 / commit / push。
+- 逐项确认：`.gitignore` / README / wiki / 截图 / 关于披露 / 测试环境唯一 / 内存检查 / 版本 / 构建 / commit / push。
 
 ## 版本号约定
 
