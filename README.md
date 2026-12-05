@@ -24,6 +24,7 @@ git clone https://github.com/xns1997/shiori-reader.git
 - 阅读排版可调：字号、行距、明朝 / 黑体、和纸 / 素白 / 墨夜 / 青瓷主题
 - 本地 GGUF 翻译（默认 `Index-Translate-2B.Q4_K_M.gguf`），原文 / 译文 / 左右对照三种阅读模式；Index-Translate 2B 的 12 个量化档位（0.99–3.90 GB）在应用内自行下载、切换、删除，切换时先备新再删旧
 - 多模型管理：Index-Translate 2B / MiniCPM5 2B / Qwen4-35B-A3B / 本地 GGUF；顶部模型 chip + 版本意图 chip 二级筛选，模型说明收进详情弹层，版本行显示体积、分片数与本机兼容性，支持多分片后台下载、断点续传与整体校验
+- 程序化封面：按作品编码稳定生成深色墨色封面，竖排标题、大首字、双细框、纸纹与朱印；不请求远程图片，小尺寸自动收敛为字标
 - 性能估算：模型详情按「权重 + KV + 运行时」估算峰值内存，并给出首次加载、解码速度与每章耗时；翻译后自动用本机 token 指标与章节耗时校准，标出本机实测 / 参考同系列 / 初步估算三档置信度与误差范围
 - 关于页提供开源组件与许可证全文：llama.cpp（MIT）、Index-Translate / MiniCPM5 / Qwen4（Apache 2.0）；模型权重不随 App 分发，按需下载
 - 翻译中断可恢复：翻译途中被闪退/强制退出打断时，会在作品页提示「上次翻译被中断」，可一键从头重译那几话（不续接半成品输出）
@@ -77,6 +78,14 @@ git clone https://github.com/xns1997/shiori-reader.git
 | iPad · 竖屏单页译文 | iPad · 目录抽屉 |
 | --- | --- |
 | ![iPad 竖屏单页译文](Screenshots/ipad-portrait-translation.jpg) | ![目录抽屉](Screenshots/reader-toc-drawer.jpg) |
+
+### 程序化封面
+
+没有官方封面时，栞用作品编码生成一套稳定的「墨色文库」封面：深色渐变、竖排标题、大首字水印、双细框、纸纹与朱印。尺寸变小时会收敛为字标，不会把标题硬塞进 39 px 的缩略图。
+
+| 书架封面 |
+| --- |
+| ![书架封面](Screenshots/bookshelf.jpg) |
 
 ## 翻译智能体
 

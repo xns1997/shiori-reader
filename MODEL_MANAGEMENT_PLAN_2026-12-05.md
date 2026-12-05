@@ -318,3 +318,18 @@ Reasoning effort is set to off.<|im_end|>
 - 许可文本同时保留在仓库 `Licenses/`，App 资源是其副本。
 
 版本号 `1.11.0`。
+
+## 15. 程序化封面重做
+
+保留原有深色墨色、竖排标题、大首字、双细框的视觉语言，不照搬调研中的极简网格 / 日式杂志方案；重写实现层：
+
+- 用 FNV-1a 64 位哈希生成稳定 `CoverSpec`，palette / 水印 / 纸纹使用独立位段；
+- `CoverMetrics` 按 39 / 62 / 92 / 124 / 160 等宽度分三档，书脊、圆角、标题区、页边距按比例；
+- `CoverTitleLayout` 按真实可用矩形测标题，CJK 逐字竖排并在行数上限处使用竖排省略号；
+- 小尺寸只保留字标，避免 39 px 封面塞入不可读标题；
+- 增加双细框内的朱印、纸纹、书页边缘 Canvas 绘制、柔和水印和统一 accent 进度条；
+- 不引入第三方素材或运行期随机源，每次打开同一作品封面一致。
+
+调研参考仅用于约束和代码结构：[V&A Marber Grid](https://www.vam.ac.uk/archives/unit/ARC5609)、[Penguin Modern Classics](https://www.penguin.co.uk/discover/articles/penguin-modern-classics-design)、[Visual Complexity 封面可读性](https://visualcomplexity.com/the-visual-language-of-books/)、[anotum/covers 的确定性哈希分层](https://github.com/anotum/covers)、[W3C 日文竖排要求](https://www.w3.org/2007/02/japanese-layout/docs/aligned/japanese-layout-requirements-ja.html#3)。
+
+版本号 `1.12.0`。

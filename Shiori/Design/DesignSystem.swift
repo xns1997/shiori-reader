@@ -536,26 +536,25 @@ struct BookCover: View {
     var showSpine = true
     var progress: Double? = nil
 
-    private var palette: (Color, Color, Color) {
-        CoverPalette.forCode(code)
+    private var spec: CoverSpec {
+        CoverSpec(title: title, author: author, code: code)
     }
 
     var body: some View {
         GeometryReader { geo in
-            let width = geo.size.width
-            let height = geo.size.height
-            let depth: CGFloat = showSpine && width > 74 ? min(7, max(3.5, width * 0.042)) : 0
-            let radius: CGFloat = width < 60 ? 5 : (compact ? 7 : 9)
-
+            let metrics = CoverMetrics(
+                size: geo.size,
+                compact: compact,
+                showSpine: showSpine
+            )
             ZStack(alignment: .topLeading) {
-                if depth > 0 {
-                    pageBlock(width: width, height: height, depth: depth, radius: radius)
+                if metrics.depth > 0 {
+                    pageBlock(metrics: metrics)
                 }
 
-                coverFace(width: max(8, width - depth), height: max(12, height - depth * 0.55), radius: radius)
-                    .offset(x: 0, y: 0)
+                coverFace(metrics: metrics, spec: spec)
                     .overlay(alignment: .trailing) {
-                        if depth > 0 {
+                        if metrics.depth > 0 {
                             LinearGradient(
                                 colors: [.black.opacity(0.20), .clear],
                                 startPoint: .leading,
@@ -565,12 +564,16 @@ struct BookCover: View {
                         }
                     }
 
-                if let progress, width > 62 {
-                    readingProgress(progress: progress, height: height - depth * 0.55 - 16)
-                        .offset(x: max(8, width - depth - 4.5), y: 8)
+                if let progress, metrics.width > 62 {
+                    readingProgress(
+                        progress: progress,
+                        height: metrics.faceHeight - 16,
+                        accent: spec.palette.accent
+                    )
+                    .offset(x: max(8, metrics.faceWidth - 4.5), y: 8)
                 }
             }
-            .frame(width: width, height: height, alignment: .topLeading)
+            .frame(width: metrics.width, height: metrics.height, alignment: .topLeading)
             .shadow(
                 color: .black.opacity(compact ? 0.13 : 0.18),
                 radius: compact ? 5 : 11,
@@ -585,9 +588,9 @@ struct BookCover: View {
 
     // MARK: Page block
 
-    private func pageBlock(width: CGFloat, height: CGFloat, depth: CGFloat, radius: CGFloat) -> some View {
+    private func pageBlock(metrics: CoverMetrics) -> some View {
         ZStack(alignment: .topLeading) {
-            RoundedRectangle(cornerRadius: radius, style: .continuous)
+            RoundedRectangle(cornerRadius: metrics.radius, style: .continuous)
                 .fill(
                     LinearGradient(
                         colors: [Color(hex: 0xF0E4CF), Color(hex: 0xD8C8AE)],
@@ -595,190 +598,327 @@ struct BookCover: View {
                         endPoint: .bottom
                     )
                 )
-            // Layered fore-edge suggestion.
-            VStack(spacing: 0) {
-                ForEach(0..<5, id: \.self) { _ in
-                    Rectangle()
-                        .fill(Color(hex: 0xB8A68A).opacity(0.28))
-                        .frame(height: 0.45)
-                    Spacer(minLength: 0)
+            Canvas { context, size in
+                let inset = max(5, size.height * 0.045)
+                let usable = max(1, size.height - inset * 2)
+                for index in 0..<5 {
+                    let y = inset + usable * CGFloat(index) / 4
+                    var path = Path()
+                    path.move(to: CGPoint(x: 0, y: y))
+                    path.addLine(to: CGPoint(x: max(0, size.width - metrics.depth * 0.56), y: y))
+                    context.stroke(
+                        path,
+                        with: .color(Color(hex: 0xB8A68A).opacity(0.26)),
+                        lineWidth: 0.45
+                    )
                 }
             }
-            .padding(.vertical, max(5, height * 0.04))
-            .padding(.trailing, depth * 0.56)
-            .frame(width: width, height: height, alignment: .trailing)
-            .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
-            RoundedRectangle(cornerRadius: radius, style: .continuous)
+            .clipShape(RoundedRectangle(cornerRadius: metrics.radius, style: .continuous))
+            RoundedRectangle(cornerRadius: metrics.radius, style: .continuous)
                 .stroke(Color.black.opacity(0.10), lineWidth: 0.5)
         }
-        .frame(width: width, height: height)
+        .frame(width: metrics.width, height: metrics.height)
     }
 
     // MARK: Face
 
-    private func coverFace(width: CGFloat, height: CGFloat, radius: CGFloat) -> some View {
+    private func coverFace(metrics: CoverMetrics, spec: CoverSpec) -> some View {
         ZStack(alignment: .topLeading) {
-            // Ink-wash base.
             LinearGradient(
-                colors: [palette.0, palette.1],
+                colors: [spec.palette.top, spec.palette.bottom],
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
             )
 
-            // A restrained printed motif: a large, nearly invisible initial.
-            if width > 72 {
-                Text(coverInitial(cleanedTitle))
-                    .font(.system(size: min(width * 0.92, height * 0.72), weight: .bold, design: .serif))
-                    .foregroundStyle(palette.2.opacity(0.055))
-                    .rotationEffect(.degrees(-8))
-                    .offset(x: width * 0.24, y: height * 0.12)
-                    .clipped()
+            RadialGradient(
+                colors: [.clear, Color.black.opacity(0.14)],
+                center: .bottomLeading,
+                startRadius: metrics.faceWidth * 0.10,
+                endRadius: metrics.faceWidth * 0.95
+            )
+
+            if metrics.isMini {
+                miniFace(metrics: metrics, spec: spec)
+            } else if metrics.isCompact {
+                compactFace(metrics: metrics, spec: spec)
+            } else {
+                fullFace(metrics: metrics, spec: spec)
             }
 
-            // Double-ruled frame.
-            if width > 52 {
-                RoundedRectangle(cornerRadius: max(3, radius - 3), style: .continuous)
-                    .stroke(palette.2.opacity(0.28), lineWidth: 0.6)
-                    .padding(max(5, width * 0.075))
-                RoundedRectangle(cornerRadius: max(2, radius - 5), style: .continuous)
-                    .stroke(palette.2.opacity(0.13), lineWidth: 0.45)
-                    .padding(max(8, width * 0.105))
+            if metrics.isFull {
+                CoverTexture(seed: spec.textureSeed)
+                    .clipShape(RoundedRectangle(cornerRadius: metrics.radius, style: .continuous))
+                    .allowsHitTesting(false)
             }
 
-            // Spine.
             if showSpine {
-                HStack(spacing: 0) {
-                    LinearGradient(
-                        colors: [.black.opacity(0.34), .black.opacity(0.08)],
-                        startPoint: .leading,
-                        endPoint: .trailing
-                    )
-                    .frame(width: max(3, width * 0.032))
-                    Rectangle()
-                        .fill(palette.2.opacity(0.18))
-                        .frame(width: 0.55)
-                }
+                spine(metrics: metrics, spec: spec)
             }
 
-            VStack(alignment: .leading, spacing: compact ? 3 : 6) {
-                HStack(alignment: .firstTextBaseline) {
-                    if width > 80 {
-                        Text("SHIORI")
-                            .font(.system(size: 6.5, weight: .semibold))
-                            .tracking(1.2)
-                            .foregroundStyle(palette.2.opacity(0.62))
-                    }
-                    Spacer(minLength: 0)
-                    if width > 80 {
-                        Text(code)
-                            .font(.system(size: 6, weight: .medium, design: .monospaced))
-                            .foregroundStyle(palette.2.opacity(0.42))
-                    }
-                }
-                .padding(.bottom, width > 80 ? 3 : 0)
-
-                titleType(width: width, height: height)
-                    .frame(maxHeight: .infinity, alignment: .topLeading)
-
-                if width > 80 {
-                    Rectangle()
-                        .fill(palette.2.opacity(0.36))
-                        .frame(width: 17, height: 0.55)
-                    Text(author)
-                        .font(.system(size: max(7.5, width * 0.066), weight: .medium, design: .serif))
-                        .foregroundStyle(palette.2.opacity(0.78))
-                        .lineLimit(1)
-                }
-            }
-            .padding(.horizontal, max(8, width * 0.10))
-            .padding(.top, max(7, width * 0.095))
-            .padding(.bottom, max(8, width * 0.095))
-            .frame(width: width, height: height, alignment: .topLeading)
-
-            // Fore-edge highlight.
             LinearGradient(
-                colors: [.white.opacity(0.12), .clear],
+                colors: [.white.opacity(0.10), .clear],
                 startPoint: .top,
                 endPoint: .center
             )
             .allowsHitTesting(false)
         }
-        .frame(width: width, height: height)
-        .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+        .frame(width: metrics.faceWidth, height: metrics.faceHeight)
+        .clipShape(RoundedRectangle(cornerRadius: metrics.radius, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: radius, style: .continuous)
+            RoundedRectangle(cornerRadius: metrics.radius, style: .continuous)
                 .stroke(Color.black.opacity(0.16), lineWidth: 0.55)
         }
     }
 
-    @ViewBuilder
-    private func titleType(width: CGFloat, height: CGFloat) -> some View {
-        let displayTitle = cleanedTitle
-        let isJapanese = displayTitle.contains { $0.isCJK }
-        let usableWidth = width - max(16, width * 0.20)
-        if usableWidth < 42 {
-            Text(coverInitial(displayTitle))
-                .font(.system(size: max(17, width * 0.34), weight: .semibold, design: .serif))
-                .foregroundStyle(palette.2)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if isJapanese {
-            let fontSize = min(max(width * 0.095, 10.5), compact ? 14.5 : 18)
-            let lineHeight = fontSize * 1.10
-            let available = max(24, height - (width > 80 ? 72 : 24))
-            let maximumLines = max(2, Int(available / lineHeight))
-            let limit = min(displayTitle.count, maximumLines)
-            let truncated = displayTitle.count > limit
-            let visibleCount = truncated ? max(1, limit - 1) : limit
-            let characters = Array(displayTitle.prefix(visibleCount))
-            HStack(alignment: .top, spacing: 0) {
-                VStack(alignment: .leading, spacing: 0.5) {
-                    ForEach(Array(characters.enumerated()), id: \.offset) { _, character in
-                        Text(String(character))
-                            .font(.system(size: fontSize, weight: .semibold, design: .serif))
-                            .foregroundStyle(palette.2)
-                            .lineLimit(1)
-                    }
-                    if truncated {
-                        Text("…")
-                            .font(.system(size: fontSize * 0.72, weight: .regular, design: .serif))
-                            .foregroundStyle(palette.2.opacity(0.66))
-                    }
-                }
-                Spacer(minLength: 0)
-            }
-            .frame(height: available, alignment: .topLeading)
-            .clipped()
-        } else {
-            Text(displayTitle)
-                .font(.system(size: max(11, min(17, width * 0.12)), weight: .semibold, design: .serif))
-                .foregroundStyle(palette.2)
-                .lineLimit(compact ? 4 : 6)
-                .minimumScaleFactor(0.72)
+    // MARK: Layouts
+
+    private func miniFace(metrics: CoverMetrics, spec: CoverSpec) -> some View {
+        ZStack(alignment: .topLeading) {
+            Text(spec.initial)
+                .font(.system(size: metrics.width * 0.66, weight: .semibold, design: .serif))
+                .foregroundStyle(spec.palette.ink.opacity(0.92))
+                .minimumScaleFactor(0.55)
+                .lineLimit(1)
+                .offset(x: -metrics.width * 0.03, y: metrics.height * 0.10)
+
+            Rectangle()
+                .fill(spec.palette.accent)
+                .frame(width: max(2, metrics.width * 0.065), height: metrics.height * 0.38)
+                .offset(x: metrics.width * 0.82, y: metrics.height * 0.29)
+
+            Rectangle()
+                .fill(spec.palette.ink.opacity(0.22))
+                .frame(width: metrics.width * 0.24, height: 0.5)
+                .offset(x: metrics.width * 0.12, y: metrics.height * 0.12)
         }
+        .frame(width: metrics.faceWidth, height: metrics.faceHeight)
     }
 
-    private func readingProgress(progress: Double, height: CGFloat) -> some View {
+    private func compactFace(metrics: CoverMetrics, spec: CoverSpec) -> some View {
+        let inset = max(7, metrics.width * 0.10)
+        let titleWidth = metrics.faceWidth * 0.64
+        let titleHeight = metrics.faceHeight * 0.72
+
+        return ZStack(alignment: .topLeading) {
+            watermark(metrics: metrics, spec: spec, opacity: 0.055)
+            frameRules(metrics: metrics, spec: spec, inset: inset)
+
+            CoverTitle(
+                title: CoverText.cleaned(title),
+                ink: spec.palette.ink,
+                compact: true
+            )
+            .frame(width: titleWidth, height: titleHeight, alignment: .topLeading)
+            .offset(x: inset, y: metrics.faceHeight * 0.14)
+
+            Rectangle()
+                .fill(spec.palette.accent.opacity(0.75))
+                .frame(width: max(1.2, metrics.width * 0.012), height: metrics.faceHeight * 0.46)
+                .offset(x: inset * 0.58, y: metrics.faceHeight * 0.27)
+        }
+        .frame(width: metrics.faceWidth, height: metrics.faceHeight)
+    }
+
+    private func fullFace(metrics: CoverMetrics, spec: CoverSpec) -> some View {
+        let insetX = max(9, metrics.width * 0.095)
+        let insetTop = max(8, metrics.width * 0.085)
+        let insetBottom = max(9, metrics.width * 0.095)
+
+        return ZStack(alignment: .topLeading) {
+            watermark(metrics: metrics, spec: spec, opacity: 0.060)
+            frameRules(metrics: metrics, spec: spec, inset: insetX * 0.82)
+
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(alignment: .top) {
+                    Text("SHIORI")
+                        .font(.system(size: max(6.5, metrics.width * 0.055), weight: .semibold))
+                        .tracking(1.35)
+                        .foregroundStyle(spec.palette.ink.opacity(0.58))
+                    Spacer(minLength: 4)
+                    seal(size: max(11, metrics.width * 0.105), palette: spec.palette)
+                }
+                .padding(.bottom, max(3, metrics.width * 0.025))
+
+                CoverTitle(
+                    title: CoverText.cleaned(title),
+                    ink: spec.palette.ink,
+                    compact: compact
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+
+                if !author.isEmpty {
+                    VStack(alignment: .leading, spacing: max(4, metrics.width * 0.035)) {
+                        Rectangle()
+                            .fill(spec.palette.accent.opacity(0.78))
+                            .frame(width: max(12, metrics.width * 0.14), height: 0.6)
+                        Text(author)
+                            .font(.system(size: max(7.5, metrics.width * 0.060), weight: .medium, design: .serif))
+                            .foregroundStyle(spec.palette.ink.opacity(0.78))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.76)
+                    }
+                }
+            }
+            .padding(.horizontal, insetX)
+            .padding(.top, insetTop)
+            .padding(.bottom, insetBottom)
+            .frame(width: metrics.faceWidth, height: metrics.faceHeight, alignment: .topLeading)
+        }
+        .frame(width: metrics.faceWidth, height: metrics.faceHeight)
+    }
+
+    // MARK: Shared pieces
+
+    private func watermark(metrics: CoverMetrics, spec: CoverSpec, opacity: Double) -> some View {
+        Text(spec.initial)
+            .font(.system(size: min(metrics.faceWidth * 0.94, metrics.faceHeight * 0.72), weight: .bold, design: .serif))
+            .foregroundStyle(spec.palette.ink.opacity(opacity))
+            .rotationEffect(.degrees(spec.watermarkAngle))
+            .offset(x: metrics.faceWidth * spec.watermarkX, y: metrics.faceHeight * spec.watermarkY)
+            .clipped()
+    }
+
+    private func frameRules(metrics: CoverMetrics, spec: CoverSpec, inset: CGFloat) -> some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: max(3, metrics.radius - 3), style: .continuous)
+                .stroke(spec.palette.ink.opacity(0.26), lineWidth: 0.6)
+                .padding(inset)
+            RoundedRectangle(cornerRadius: max(2, metrics.radius - 5), style: .continuous)
+                .stroke(spec.palette.ink.opacity(0.11), lineWidth: 0.45)
+                .padding(inset + max(3, metrics.width * 0.030))
+        }
+        .frame(width: metrics.faceWidth, height: metrics.faceHeight)
+    }
+
+    private func seal(size: CGFloat, palette: CoverPalette) -> some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: size * 0.12, style: .continuous)
+                .fill(palette.accent)
+            Text("栞")
+                .font(.system(size: size * 0.56, weight: .semibold, design: .serif))
+                .foregroundStyle(palette.sealInk)
+        }
+        .frame(width: size, height: size)
+        .overlay(
+            RoundedRectangle(cornerRadius: size * 0.12, style: .continuous)
+                .stroke(palette.sealInk.opacity(0.18), lineWidth: 0.4)
+        )
+    }
+
+    private func spine(metrics: CoverMetrics, spec: CoverSpec) -> some View {
+        HStack(spacing: 0) {
+            LinearGradient(
+                colors: [.black.opacity(0.34), .black.opacity(0.08)],
+                startPoint: .leading,
+                endPoint: .trailing
+            )
+            .frame(width: max(3, metrics.faceWidth * 0.032))
+            Rectangle()
+                .fill(spec.palette.ink.opacity(0.16))
+                .frame(width: 0.55)
+        }
+        .frame(width: metrics.faceWidth, height: metrics.faceHeight, alignment: .leading)
+    }
+
+    private func readingProgress(progress: Double, height: CGFloat, accent: Color) -> some View {
         ZStack(alignment: .bottom) {
             Capsule()
-                .fill(palette.2.opacity(0.22))
+                .fill(Color.white.opacity(0.22))
             Capsule()
-                .fill(Palette.vermilion)
+                .fill(accent)
                 .frame(height: max(4, height * min(1, max(0.02, progress))))
         }
         .frame(width: 1.8, height: height)
         .frame(maxHeight: .infinity, alignment: .bottom)
         .opacity(progress > 0 ? 1 : 0)
     }
+}
 
-    private func coverInitial(_ value: String) -> String {
-        let punctuation = CharacterSet(charactersIn: "「」『』【】〈〉《》\"'“”‘’…—・、。,.!?！？ \n\t")
-        if let character = value.unicodeScalars.first(where: { !punctuation.contains($0) }) {
-            return String(Character(character))
+// MARK: - Cover model
+
+private struct CoverMetrics {
+    let width: CGFloat
+    let height: CGFloat
+    let depth: CGFloat
+    let radius: CGFloat
+    let faceWidth: CGFloat
+    let faceHeight: CGFloat
+    let isMini: Bool
+    let isCompact: Bool
+    let isFull: Bool
+
+    init(size: CGSize, compact: Bool, showSpine: Bool) {
+        width = max(1, size.width)
+        height = max(1, size.height)
+        depth = showSpine && width > 74 ? min(7, max(3.5, width * 0.038)) : 0
+        radius = width < 60 ? 5 : (compact ? 7 : 9)
+        faceWidth = max(8, width - depth)
+        faceHeight = max(12, height - depth * 0.55)
+        isMini = width < 54
+        isCompact = width < 88
+        isFull = !isMini && !isCompact
+    }
+}
+
+/// A deterministic cover identity. The hash is split into independent slices
+/// so palette, watermark placement and texture cannot correlate by accident.
+private struct CoverSpec {
+    let palette: CoverPalette
+    let initial: String
+    let watermarkAngle: Double
+    let watermarkX: CGFloat
+    let watermarkY: CGFloat
+    let textureSeed: UInt64
+
+    init(title: String, author: String, code: String) {
+        let seed = CoverText.hash("\(code)\u{1F}\(title)\u{1F}\(author)")
+        palette = CoverPalette.palettes[Int((seed >> 8) % UInt64(CoverPalette.palettes.count))]
+        initial = CoverText.initial(title)
+        watermarkAngle = -12 + Double((seed >> 16) & 0xFF) / 255 * 8
+        watermarkX = 0.18 + CGFloat((seed >> 24) & 0xFF) / 255 * 0.12
+        watermarkY = 0.08 + CGFloat((seed >> 32) & 0xFF) / 255 * 0.10
+        textureSeed = seed
+    }
+}
+
+private struct CoverPalette {
+    let top: Color
+    let bottom: Color
+    let ink: Color
+    let accent: Color
+    let sealInk: Color
+
+    static let palettes: [CoverPalette] = [
+        CoverPalette(top: Color(hex: 0x1E3440), bottom: Color(hex: 0x33525B), ink: Color(hex: 0xEFE3CC), accent: Color(hex: 0xB84A32), sealInk: Color(hex: 0xF7EAD5)),
+        CoverPalette(top: Color(hex: 0x6D3024), bottom: Color(hex: 0x8E4A37), ink: Color(hex: 0xF6E8D3), accent: Color(hex: 0xE0BC75), sealInk: Color(hex: 0x4A2A1E)),
+        CoverPalette(top: Color(hex: 0x2F4236), bottom: Color(hex: 0x4A5F4E), ink: Color(hex: 0xEFE5D0), accent: Color(hex: 0xC49A4A), sealInk: Color(hex: 0x2D2419)),
+        CoverPalette(top: Color(hex: 0x463448), bottom: Color(hex: 0x68506B), ink: Color(hex: 0xF0E3D1), accent: Color(hex: 0xD06A4E), sealInk: Color(hex: 0xF8EAD5)),
+        CoverPalette(top: Color(hex: 0x263749), bottom: Color(hex: 0x405775), ink: Color(hex: 0xF2E6D0), accent: Color(hex: 0xC9974A), sealInk: Color(hex: 0x2A2117)),
+        CoverPalette(top: Color(hex: 0x6A4A22), bottom: Color(hex: 0x8D6A35), ink: Color(hex: 0x231D15), accent: Color(hex: 0xE0C08A), sealInk: Color(hex: 0x4A2A1E)),
+        CoverPalette(top: Color(hex: 0x4D453C), bottom: Color(hex: 0x675C50), ink: Color(hex: 0xF2E7D5), accent: Color(hex: 0xC05A3C), sealInk: Color(hex: 0xF8EAD5)),
+        CoverPalette(top: Color(hex: 0x264A47), bottom: Color(hex: 0x3E6761), ink: Color(hex: 0xF0E3CC), accent: Color(hex: 0xD2A45A), sealInk: Color(hex: 0x2D2419)),
+        CoverPalette(top: Color(hex: 0x5A2D3B), bottom: Color(hex: 0x7C4558), ink: Color(hex: 0xF7E7D4), accent: Color(hex: 0xD4A15C), sealInk: Color(hex: 0x3D241C)),
+        CoverPalette(top: Color(hex: 0x303B45), bottom: Color(hex: 0x4C5C69), ink: Color(hex: 0xEDE1CD), accent: Color(hex: 0xC15A3F), sealInk: Color(hex: 0xF8EAD5)),
+        CoverPalette(top: Color(hex: 0x1B2A3A), bottom: Color(hex: 0x2C4358), ink: Color(hex: 0xF4E8D2), accent: Color(hex: 0xC9A05A), sealInk: Color(hex: 0x2A2117)),
+        CoverPalette(top: Color(hex: 0x4B2228), bottom: Color(hex: 0x6B3337), ink: Color(hex: 0xF5E7D3), accent: Color(hex: 0xD8AE6A), sealInk: Color(hex: 0x3A211A)),
+        CoverPalette(top: Color(hex: 0x3C4029), bottom: Color(hex: 0x5A5D3D), ink: Color(hex: 0xF2E8D1), accent: Color(hex: 0xD1A35A), sealInk: Color(hex: 0x2D2419)),
+        CoverPalette(top: Color(hex: 0x292B2D), bottom: Color(hex: 0x44484B), ink: Color(hex: 0xF0E6D4), accent: Color(hex: 0xC56A45), sealInk: Color(hex: 0xF8EAD5)),
+        CoverPalette(top: Color(hex: 0x27304A), bottom: Color(hex: 0x3E4A6B), ink: Color(hex: 0xF1E5D0), accent: Color(hex: 0xCE8B54), sealInk: Color(hex: 0x2A2117)),
+        CoverPalette(top: Color(hex: 0x1F3B33), bottom: Color(hex: 0x33584B), ink: Color(hex: 0xF1E7D2), accent: Color(hex: 0xD4A45B), sealInk: Color(hex: 0x2D2419)),
+    ]
+}
+
+private enum CoverText {
+    static func hash(_ value: String) -> UInt64 {
+        var hash: UInt64 = 0xcbf29ce484222325
+        for byte in value.utf8 {
+            hash ^= UInt64(byte)
+            hash &*= 0x100000001b3
         }
-        return "栞"
+        return hash
     }
 
-    private var cleanedTitle: String {
+    static func cleaned(_ title: String) -> String {
         var value = title
         while let range = value.range(of: #"^\s*[【\[][^】\]]{1,10}[】\]]\s*"#, options: .regularExpression) {
             value.removeSubrange(range)
@@ -790,25 +930,139 @@ struct BookCover: View {
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? title : trimmed
     }
+
+    static func initial(_ title: String) -> String {
+        let value = cleaned(title)
+        let punctuation = CharacterSet(charactersIn: "「」『』【】〈〉《》\"'“”‘’…—・、。,.!?！？ \n\t")
+        if let character = value.unicodeScalars.first(where: { !punctuation.contains($0) }) {
+            return String(Character(character))
+        }
+        return "栞"
+    }
+
+    static func isCJK(_ value: String) -> Bool {
+        value.contains { $0.isCJK }
+    }
 }
 
-enum CoverPalette {
-    static let palettes: [(Color, Color, Color)] = [
-        (Color(hex: 0x1E3440), Color(hex: 0x33525B), Color(hex: 0xEFE3CC)),
-        (Color(hex: 0x6D3024), Color(hex: 0x8E4A37), Color(hex: 0xF6E8D3)),
-        (Color(hex: 0x2F4236), Color(hex: 0x4A5F4E), Color(hex: 0xEFE5D0)),
-        (Color(hex: 0x463448), Color(hex: 0x68506B), Color(hex: 0xF0E3D1)),
-        (Color(hex: 0x263749), Color(hex: 0x405775), Color(hex: 0xF2E6D0)),
-        (Color(hex: 0x6A4A22), Color(hex: 0x8D6A35), Color(hex: 0x231D15)),
-        (Color(hex: 0x4D453C), Color(hex: 0x675C50), Color(hex: 0xF2E7D5)),
-        (Color(hex: 0x264A47), Color(hex: 0x3E6761), Color(hex: 0xF0E3CC)),
-        (Color(hex: 0x5A2D3B), Color(hex: 0x7C4558), Color(hex: 0xF7E7D4)),
-        (Color(hex: 0x303B45), Color(hex: 0x4C5C69), Color(hex: 0xEDE1CD)),
-    ]
+private struct CoverTitle: View {
+    let title: String
+    let ink: Color
+    let compact: Bool
 
-    static func forCode(_ code: String) -> (Color, Color, Color) {
-        let hash = code.unicodeScalars.reduce(UInt(5381)) { ($0 &* 33) &+ UInt($1.value) }
-        return palettes[Int(hash % UInt(palettes.count))]
+    var body: some View {
+        GeometryReader { geo in
+            let layout = CoverTitleLayout(text: title, size: geo.size, compact: compact)
+            if layout.isVertical {
+                VStack(alignment: .leading, spacing: 0.5) {
+                    ForEach(Array(layout.characters.enumerated()), id: \.offset) { _, character in
+                        Text(character)
+                            .font(.system(size: layout.fontSize, weight: .semibold, design: .serif))
+                            .foregroundStyle(ink)
+                            .lineLimit(1)
+                    }
+                    if layout.truncated {
+                        Text("︙")
+                            .font(.system(size: layout.fontSize * 0.78, weight: .regular, design: .serif))
+                            .foregroundStyle(ink.opacity(0.66))
+                    }
+                }
+                .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
+                .clipped()
+            } else {
+                Text(title)
+                    .font(.system(size: layout.horizontalFontSize, weight: .semibold, design: .serif))
+                    .foregroundStyle(ink)
+                    .lineSpacing(1.5)
+                    .lineLimit(layout.maxLines)
+                    .minimumScaleFactor(0.68)
+                    .allowsTightening(true)
+                    .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
+                    .clipped()
+            }
+        }
+    }
+}
+
+/// Fits the title to the actual rect instead of reserving a fixed header /
+/// footer height. Vertical CJK gets one measured line per glyph; Latin titles
+/// use a bounded line count and scale down before truncating.
+private struct CoverTitleLayout {
+    let characters: [String]
+    let fontSize: CGFloat
+    let horizontalFontSize: CGFloat
+    let maxLines: Int
+    let truncated: Bool
+    let isVertical: Bool
+
+    init(text: String, size: CGSize, compact: Bool) {
+        let width = max(1, size.width)
+        let height = max(1, size.height)
+        isVertical = CoverText.isCJK(text)
+
+        if isVertical {
+            let preferred = min(max(width * 0.15, 8.5), compact ? 14.0 : 18.0)
+            fontSize = min(preferred, max(8.5, width * 0.92))
+            let lineHeight = fontSize * 1.22
+            maxLines = max(2, Int(height / lineHeight))
+            let visible = min(text.count, maxLines)
+            truncated = text.count > visible
+            characters = Array(text.prefix(truncated ? max(1, visible - 1) : visible)).map(String.init)
+            horizontalFontSize = 0
+        } else {
+            fontSize = 0
+            horizontalFontSize = min(max(width * 0.12, 11), compact ? 15 : 18)
+            maxLines = max(2, Int(height / (horizontalFontSize * 1.32)))
+            characters = []
+            truncated = false
+        }
+    }
+}
+
+/// Very light paper grain. It is deterministic, limited to full-size covers,
+/// and drawn once per cover instead of running a per-frame random source.
+private struct CoverTexture: View {
+    let seed: UInt64
+
+    var body: some View {
+        Canvas { context, size in
+            var generator = SeededGenerator(seed: seed)
+            let count = min(80, max(20, Int(size.width * size.height / 620)))
+            for _ in 0..<count {
+                let x = CGFloat(Double.random(in: 0...Double(size.width), using: &generator))
+                let y = CGFloat(Double.random(in: 0...Double(size.height), using: &generator))
+                let radius = CGFloat(Double.random(in: 0.25...0.95, using: &generator))
+                context.fill(
+                    Path(ellipseIn: CGRect(x: x, y: y, width: radius, height: radius)),
+                    with: .color(.white.opacity(0.055))
+                )
+            }
+            for _ in 0..<3 {
+                var path = Path()
+                let y = CGFloat(Double.random(in: 0...Double(size.height), using: &generator))
+                path.move(to: CGPoint(x: 0, y: y))
+                path.addLine(to: CGPoint(x: size.width, y: y + CGFloat(Double.random(in: -2...2, using: &generator))))
+                context.stroke(path, with: .color(.black.opacity(0.045)), lineWidth: 0.35)
+            }
+        }
+        .blendMode(.softLight)
+        .allowsHitTesting(false)
+    }
+}
+
+private struct SeededGenerator: RandomNumberGenerator {
+    private var state: UInt64
+
+    init(seed: UInt64) {
+        state = seed == 0 ? 0x9E3779B97F4A7C15 : seed
+    }
+
+    mutating func next() -> UInt64 {
+        state &+= 0x9E3779B97F4A7C15
+        var value = state
+        value = (value ^ (value >> 30)) &* 0xBF58476D1CE4E5B9
+        value = (value ^ (value >> 27)) &* 0x94D049BB133111EB
+        return value ^ (value >> 31)
     }
 }
 
