@@ -9,6 +9,41 @@
 - 代码全部 SwiftUI，`SWIFT_DEFAULT_ACTOR_ISOLATION=MainActor`，Swift 5 语言模式。不引入新的第三方依赖（llama.cpp 除外）。
 - 目录：`Shiori/App`（入口/导航）、`Shiori/Design`（设计系统）、`Shiori/Features`（页面）、`Shiori/Services`（API/缓存/推理/翻译智能体）、`Packages/LlamaBridge`（llama.cpp 封装）、`wiki/`（文档）、`Build/`（发布产物）。
 
+
+## 每次更新的交付铁律（强制）
+
+任何代码、资源、模型、第三方内容或界面改动，提交前都必须逐项检查。**不接受「代码先走，文档/截图后补」的债。**
+
+### 1. `.gitignore`
+- 先检查本次是否新增构建产物、测试 / 覆盖率 / 性能文件、截图临时图、本地工具输出、模型 / 缓存 / 凭据。
+- 新增生成物必须先补 `.gitignore`，再提交；`git status` 里不得出现应忽略的文件。
+- 不要用忽略规则掩盖应提交的截图、许可证文本、第三方声明或配置。
+
+### 2. `README.md`
+- 功能、交互、版本、依赖、模型、存储、许可证有变化时，同步更新 README 对应章节。
+- 新增用户可见能力必须有一句可检索的功能描述；不要只改代码。
+
+### 3. `wiki/`
+- 同步更新受影响的 wiki 页面；新增页面必须同时登记 `wiki/_Sidebar.md` 与 `wiki/Home.md`。
+- 截图引用、安装步骤、模型体积 / 平台限制、FAQ 与当前实现保持一致。
+- 文档一律简体中文；commit message 用英文。
+
+### 4. 截图
+- 任何用户可见 UI 变化（新增控件、布局、文案位置、弹层、空状态、错误状态）都必须重拍受影响的 macOS / iPhone / iPad 截图。
+- 同时更新 `Screenshots/` 与 `wiki/images/` 中的副本，并确认 README / wiki 的引用路径仍有效；不得留下旧图或失效链接。
+- 纯逻辑 / 文档 / 性能调整且无 UI 变化时，可以不重拍，但必须复核现有截图仍然准确，并在提交说明中写明「无 UI 变化」。
+
+### 5. 「关于」第三方披露
+- 每次新增或替换第三方代码、二进制、模型权重、字体、图标、图片、音频、数据集、许可证文本或其它素材，必须**在同一个 commit** 内完成「关于 → 开源与第三方组件」披露。
+- 披露至少包含：名称、用途、许可证、来源链接；模型权重不随 App 分发时要写明「按需下载」。
+- 需要展示全文的许可证要打包进 App（`Shiori/Resources/Licenses/`），并同步 `THIRD_PARTY_NOTICES.md` 与仓库根目录 `Licenses/`。
+- 不允许只在 README 或 commit message 里提一句，而 App 内「关于」没有披露。
+
+### 6. 提交前检查
+- 版本号按改动级别递增；`CURRENT_PROJECT_VERSION` 只在分发时 +1。
+- macOS 与 iOS 均构建通过；`git diff --check` 无空白错误。
+- 逐项确认：`.gitignore` / README / wiki / 截图 / 关于披露 / 版本 / 构建 / commit / push。
+
 ## 版本号约定
 
 两个版本号都在 `Shiori.xcodeproj/project.xcproj` 的 target build-settings 里：
@@ -49,7 +84,7 @@
 
 ## 文档同步约定
 
-- 改功能必须同 commit 或紧随的 commit 更新 `README.md` 与 `wiki/` 对应页面，不留「代码先行文档后补」的债。
+- 交付前按上方「每次更新的交付铁律」逐项执行；`README.md`、`wiki/`、截图与代码同一 commit，不再接受「紧随的 commit 后补」。
 - wiki 新增页面要同时登记 `wiki/_Sidebar.md` 与 `wiki/Home.md` 的导航。
 - 文档一律简体中文；commit message 用英文。
 

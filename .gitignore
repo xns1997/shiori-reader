@@ -52,3 +52,23 @@ Config/Local/
 # IDE
 .idea/
 .vscode/
+
+# Test / coverage / profiling artifacts
+*.xcresult
+*.xccovreport
+*.xccovarchive
+*.profraw
+*.profdata
+*.gcda
+*.gcno
+*.gcov
+
+# Screenshot / documentation work files
+Screenshots/*.tmp
+wiki/images/*.tmp
+
+# Editor / patch leftovers
+*.orig
+*.rej
+*.bak
+*~

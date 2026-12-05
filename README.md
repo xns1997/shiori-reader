@@ -218,6 +218,14 @@ struct ChapterTranslation: Codable {
 | --- |
 | ![模型设置](Screenshots/model-settings.jpg) |
 
+### 开源披露
+
+「设置 → 关于 → 开源与第三方组件」列出 llama.cpp（MIT）与 Index-Translate / MiniCPM5 / Qwen4（Apache 2.0），并可离线阅读 MIT 与 Apache 2.0 全文；模型权重不随 App 分发。
+
+| 关于页开源披露 |
+| --- |
+| ![关于页开源披露](Screenshots/about.jpg) |
+
 ## 项目结构
 
 ```text
@@ -237,6 +245,8 @@ AGENTS.md       智能体 / 贡献者约定（版本号、发布流程、文档�
 ```
 
 ## 开发与测试
+
+提交前按 [AGENTS.md](AGENTS.md) 的「每次更新的交付铁律」逐项检查：`.gitignore`、README、wiki、截图、第三方披露、版本号与双平台构建；不再接受「代码先行、文档截图后补」。
 
 要求：
 
