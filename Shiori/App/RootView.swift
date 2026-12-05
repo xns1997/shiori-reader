@@ -423,6 +423,11 @@ private struct SectionNavigation: View {
                         path.append(AppRoute.appIcon)
                         return
                     }
+                    if ProcessInfo.processInfo.arguments.contains("-pushModelSettings") {
+                        path.append(AppRoute.settings)
+                        path.append(AppRoute.modelSettings)
+                        return
+                    }
                     if ProcessInfo.processInfo.arguments.contains("-pushSettings") {
                         path.append(AppRoute.settings)
                         return

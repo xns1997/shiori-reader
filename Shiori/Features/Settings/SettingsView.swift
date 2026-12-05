@@ -246,8 +246,8 @@ struct SettingsView: View {
                     symbol: "cpu",
                     tint: Palette.moss,
                     title: "本地翻译模型",
-                    subtitle: app.modelStore.model.map { "\($0.displayName) · \($0.sizeLabel)" } ?? "安装 Index-Translate 2B",
-                    badge: app.modelStore.model == nil ? "未安装" : "就绪",
+                    subtitle: app.modelStore.model.map { "\($0.displayName) · \($0.sizeLabel)" } ?? "选择模型与量化版本",
+                    badge: app.modelStore.model == nil ? "未安装" : "已安装",
                     showsChevron: true
                 )
             }
@@ -600,32 +600,86 @@ private extension Toggle {
 
 // MARK: - Model settings
 
+private enum ModelVariantFilter: String, CaseIterable, Identifiable {
+    case all
+    case installed
+    case compact
+    case balanced
+    case high
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .all: "全部"
+        case .installed: "已安装"
+        case .compact: "省空间"
+        case .balanced: "均衡"
+        case .high: "高精度"
+        }
+    }
+
+    var tier: ModelQuantTier? {
+        switch self {
+        case .all, .installed: nil
+        case .compact: .compact
+        case .balanced: .balanced
+        case .high: .high
+        }
+    }
+
+    func matches(_ variant: ModelVariant, installed: Bool) -> Bool {
+        switch self {
+        case .all:
+            true
+        case .installed:
+            installed
+        case .compact, .balanced, .high:
+            variant.tier == tier
+        }
+    }
+}
+
 struct ModelSettingsView: View {
     @Environment(AppEnvironment.self) private var app
     @Environment(\.openURL) private var openURL
+    @State private var selectedFamilyID = ModelCatalog.defaultFamilyID
+    @State private var variantFilter: ModelVariantFilter = .all
     @State private var showImporter = false
-    @State private var showRemoveConfirmation = false
     @State private var deleteCandidate: InstalledModel?
+    @State private var downloadCandidate: ModelVariant?
+    @State private var incompatibleCandidate: ModelVariant?
     @State private var importError: String?
     @State private var deviceAssessment = DeviceAssessment.current()
+    @State private var didChooseInitialFamily = false
+
+    private let largeDownloadThreshold: Int64 = 5 * 1024 * 1024 * 1024
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 26) {
-                modelCard
-                deviceAssessmentCard
-                if let model = app.modelStore.model {
-                    installedCard(model)
-                } else {
-                    installCard
+                pageLead
+                currentModelSection
+                familySelector
+                if showsDownloadCard {
+                    downloadStatusCard
                 }
-                quantSection
+                familySummary
+                if let family = selectedFamily {
+                    if family.isCustom {
+                        customSection
+                    } else {
+                        variantFilterBar
+                        variantList
+                    }
+                }
+                deviceSummary
                 privacyCard
             }
             .padding(.horizontal, 22)
             .padding(.top, 14)
             .pageBottomInset()
-            .contentColumn(maxWidth: 680)
+            .contentColumn(maxWidth: 700)
         }
         .pageScrollIndicators()
         .background(PaperBackdrop())
@@ -635,6 +689,10 @@ struct ModelSettingsView: View {
         .inlineNavigationTitle()
         #endif
         .onAppear {
+            deviceAssessment = DeviceAssessment.current()
+            chooseInitialFamilyIfNeeded()
+        }
+        .onChange(of: app.modelStore.models.count) { _, _ in
             deviceAssessment = DeviceAssessment.current()
         }
         .fileImporter(
@@ -646,8 +704,16 @@ struct ModelSettingsView: View {
                 do {
                     guard let url = try result.get().first else { return }
                     try await app.modelStore.importModel(from: url)
+                    // The imported file may replace the model currently held by
+                    // llama.cpp. Drop the runner so the next translation loads
+                    // the new bytes instead of matching the old path.
+                    app.translation.unload()
                     importError = nil
                     app.modelStore.importError = nil
+                    deviceAssessment = DeviceAssessment.current()
+                    if let imported = app.modelStore.model, imported.familyID == nil {
+                        selectedFamilyID = ModelCatalog.customFamilyID
+                    }
                     app.showToast("模型已导入", symbol: "cpu")
                 } catch {
                     // Dismissing the file picker is not a failure. It used to
@@ -661,19 +727,8 @@ struct ModelSettingsView: View {
                 }
             }
         }
-        .confirmationDialog("移除翻译模型？", isPresented: $showRemoveConfirmation, titleVisibility: .visible) {
-            Button("移除", role: .destructive) {
-                app.translation.unload()
-                if app.modelStore.removeImportedModel() {
-                    app.showToast("模型已移除", symbol: "cpu")
-                }
-            }
-            Button("取消", role: .cancel) { }
-        } message: {
-            Text("只会删除应用内的模型文件，不会影响外部原始文件；下载的模型可以重新获取。")
-        }
         .confirmationDialog(
-            "删除这个量化版本？",
+            deleteTitle,
             isPresented: Binding(
                 get: { deleteCandidate != nil },
                 set: { if !$0 { deleteCandidate = nil } }
@@ -688,18 +743,58 @@ struct ModelSettingsView: View {
                     if app.modelStore.delete(target) {
                         app.showToast("已删除 \(target.displayName)", symbol: "trash")
                     }
+                    deviceAssessment = DeviceAssessment.current()
                 }
                 deleteCandidate = nil
             }
             Button("取消", role: .cancel) { deleteCandidate = nil }
         } message: {
             if let target = deleteCandidate {
-                Text("将从本机删除 \(target.name)（\(target.sizeLabel)）；其他量化版本不受影响。")
+                Text(deleteMessage(for: target))
+            }
+        }
+        .confirmationDialog(
+            downloadTitle,
+            isPresented: Binding(
+                get: { downloadCandidate != nil },
+                set: { if !$0 { downloadCandidate = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            if let candidate = downloadCandidate {
+                Button("下载 · \(candidate.sizeLabel)") {
+                    startDownload(candidate)
+                }
+            }
+            Button("取消", role: .cancel) { downloadCandidate = nil }
+        } message: {
+            if let candidate = downloadCandidate {
+                Text("共 \(candidate.files.count) 个分片，约 \(candidate.sizeLabel)。建议连接 Wi-Fi；下载完成后可随时删除。")
+            }
+        }
+        .alert(
+            "这个版本不能在本机运行",
+            isPresented: Binding(
+                get: { incompatibleCandidate != nil },
+                set: { if !$0 { incompatibleCandidate = nil } }
+            )
+        ) {
+            Button("知道了") { incompatibleCandidate = nil }
+        } message: {
+            if let candidate = incompatibleCandidate {
+                Text(candidate.compatibility(
+                    memoryGB: deviceAssessment.memoryGB,
+                    availableStorageBytes: deviceAssessment.availableStorageBytes,
+                    requiresStorage: app.modelStore.installedModel(for: candidate) == nil
+                ).detailText)
             }
         }
         #if DEBUG
         .task {
             let args = ProcessInfo.processInfo.arguments
+            if args.contains("-modelFamilyQwen") {
+                selectedFamilyID = ModelCatalog.qwenFamilyID
+            }
             guard args.contains("-startModelDownload") else { return }
             if args.contains("-cancelModelDownloadAfter") {
                 Task {
@@ -712,114 +807,234 @@ struct ModelSettingsView: View {
         #endif
     }
 
-    private var deviceAssessmentCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .firstTextBaseline) {
-                Text("设备评估")
-                    .font(Typo.section(17))
+    // MARK: Page lead
+
+    private var pageLead: some View {
+        Text("先选模型，再选适合本机的版本。模型越大，译文通常越自然，但需要更多内存与存储。")
+            .font(Typo.literary(13.5))
+            .foregroundStyle(Palette.inkSecondary)
+            .lineSpacing(3)
+            .padding(.bottom, 2)
+    }
+
+    private var selectedFamily: ModelFamily? {
+        ModelCatalog.family(id: selectedFamilyID)
+    }
+
+    private var installedVariantIDs: Set<String> {
+        Set(app.modelStore.models.compactMap { $0.isComplete ? $0.variantID : nil })
+    }
+
+    private var recommendedVariantID: String? {
+        guard let family = selectedFamily, !family.isCustom else { return nil }
+        return ModelCatalog.recommendedVariant(
+            for: family,
+            memoryGB: deviceAssessment.memoryGB
+        )?.id
+    }
+
+    private var filteredVariants: [ModelVariant] {
+        guard let family = selectedFamily, !family.isCustom else { return [] }
+        let installed = installedVariantIDs
+        return family.variants
+            .filter { variantFilter.matches($0, installed: installed.contains($0.id)) }
+            .sorted { $0.totalBytes < $1.totalBytes }
+    }
+
+    private func count(for filter: ModelVariantFilter) -> Int {
+        guard let family = selectedFamily, !family.isCustom else { return 0 }
+        let installed = installedVariantIDs
+        return family.variants.filter {
+            filter.matches($0, installed: installed.contains($0.id))
+        }.count
+    }
+
+    private func chooseInitialFamilyIfNeeded() {
+        guard !didChooseInitialFamily else { return }
+        if let current = app.modelStore.model {
+            selectedFamilyID = current.familyID ?? ModelCatalog.customFamilyID
+        } else {
+            selectedFamilyID = ModelCatalog.defaultFamilyID
+        }
+        didChooseInitialFamily = true
+    }
+
+    // MARK: Current model
+
+    private var currentModelSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .lastTextBaseline) {
+                Text("当前使用")
+                    .font(Typo.section(18))
                     .foregroundStyle(Palette.ink)
                 Spacer()
-                Button {
-                    deviceAssessment = DeviceAssessment.current()
-                } label: {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(Palette.inkTertiary)
-                        .frame(width: 28, height: 28)
-                }
-                .buttonStyle(.plain)
-                .help("重新评估")
             }
             PageRule()
-            HStack(alignment: .top, spacing: 18) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(deviceAssessment.performanceTier.label)
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(Palette.ink)
-                    Text("\(deviceAssessment.memoryGB) GB 内存 · \(deviceAssessment.totalCores) 核")
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(Palette.inkSecondary)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(deviceAssessment.canDownloadModel ? "可安装 Q4_K_M" : "存储不足")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(deviceAssessment.canDownloadModel ? Palette.moss : Palette.vermilion)
-                    Text("可用 \(formattedStorage(deviceAssessment.availableStorageBytes))")
-                        .font(.system(size: 10.5, design: .rounded))
-                        .foregroundStyle(Palette.inkTertiary)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
+            if let model = app.modelStore.model {
+                currentModelBody(model)
+            } else {
+                noModelBody
             }
-            .padding(.top, 2)
-            Text("建议上下文 \(deviceAssessment.recommendedContextLength) · 自动缓存 \(deviceAssessment.recommendedCacheLimitMB) MB")
+        }
+        .padding(.vertical, 2)
+        .overlay(alignment: .bottom) { PageRule() }
+    }
+
+    @ViewBuilder
+    private func currentModelBody(_ model: InstalledModel) -> some View {
+        let compatibility = model.catalogVariant.map {
+            deviceAssessment.compatibility(for: $0, requiresStorage: false)
+        }
+
+        HStack(alignment: .top, spacing: 12) {
+            modelIcon(for: model)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(model.displayName)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(Palette.ink)
+                    .lineLimit(2)
+                Text(modelSubtitle(model))
+                    .font(.system(size: 10.5, design: .rounded))
+                    .foregroundStyle(Palette.inkTertiary)
+                    .lineLimit(2)
+                HStack(spacing: 5) {
+                    Image(systemName: stateSymbol(for: model))
+                        .font(.system(size: 10, weight: .semibold))
+                    Text(modelStateLabel(model))
+                        .font(.system(size: 11, weight: .medium))
+                }
+                .foregroundStyle(stateColor(for: model))
+            }
+            Spacer(minLength: 8)
+            if app.modelStore.loadState == .loading {
+                ProgressView().controlSize(.small)
+            }
+        }
+        .padding(.top, 6)
+
+        if let failure = loadFailureMessage {
+            Text(failure)
+                .font(.system(size: 11))
+                .foregroundStyle(Palette.vermilion)
+                .fixedSize(horizontal: false, vertical: true)
+                .lineSpacing(2)
+        }
+
+        if let compatibility, !compatibility.isSupported {
+            Label(compatibility.detailText, systemImage: "exclamationmark.triangle")
+                .font(.system(size: 10.5))
+                .foregroundStyle(Palette.vermilion)
+                .lineSpacing(2)
+        }
+
+        HStack(spacing: 8) {
+            Button(prewarmTitle) { prewarm() }
+                .buttonStyle(PrimaryButtonStyle())
+                .disabled(!canPrewarm(model, compatibility: compatibility))
+
+            Button("查看版本") { focusCurrentModel(model) }
+                .buttonStyle(SecondaryButtonStyle())
+
+            Spacer(minLength: 0)
+        }
+
+        Picker("上下文长度", selection: Binding(
+            get: { app.translation.contextLength },
+            set: { app.translation.contextLength = $0 }
+        )) {
+            Text("4096（省内存）").tag(4096)
+            Text("8192（推荐）").tag(8192)
+            Text("16384（长文）").tag(16384)
+            #if os(macOS)
+            Text("32768（桌面实验）").tag(32768)
+            #endif
+        }
+        .font(.system(size: 11))
+        .disabled(app.modelStore.loadState == .loading)
+
+        if app.modelStore.loadState == .loading,
+           let variant = model.catalogVariant,
+           variant.runtime.lazyLoading {
+            Text("Qwen4 首次加载会从磁盘读取约 \(variant.sizeLabel)，可能需要数分钟；加载期间不会阻塞页面。")
                 .font(.system(size: 10.5))
                 .foregroundStyle(Palette.inkTertiary)
-            if !deviceAssessment.canDownloadModel {
-                Text("当前可用空间不足；下载需要约 \(formattedStorage(DeviceAssessment.modelDownloadBytes + DeviceAssessment.downloadHeadroomBytes))，请先清理存储。")
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(Palette.vermilion)
-                    .lineSpacing(2)
-            }
+                .lineSpacing(2)
         }
-        .padding(.vertical, 10)
-        .overlay(alignment: .bottom) { PageRule() }
+
+        if let variant = model.catalogVariant, variant.runtime.lazyLoading {
+            Text("Qwen4 建议上下文 8192；选 16384 或 32768 会明显增加内存占用。")
+                .font(.system(size: 10.5))
+                .foregroundStyle(Palette.inkTertiary)
+        }
     }
 
-    private func formattedStorage(_ bytes: Int64) -> String {
-        ByteCountFormatter.string(fromByteCount: max(0, bytes), countStyle: .file)
-    }
-
-    private var modelCard: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 12) {
+    private var noModelBody: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .top, spacing: 12) {
                 ZStack {
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(
-                            LinearGradient(
-                                colors: [Palette.vermilion.opacity(0.2), Palette.gold.opacity(0.12)],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            )
-                        )
-                        .frame(width: 54, height: 54)
-                    Image(systemName: "cpu.fill")
-                        .font(.system(size: 22, weight: .light))
+                    RoundedRectangle(cornerRadius: 13, style: .continuous)
+                        .fill(Palette.vermilion.opacity(0.10))
+                        .frame(width: 46, height: 46)
+                    Image(systemName: "cpu")
+                        .font(.system(size: 19, weight: .light))
                         .foregroundStyle(Palette.vermilion)
                 }
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("Index-Translate 2B")
-                        .font(Typo.bookTitle(21))
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("尚未安装翻译模型")
+                        .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(Palette.ink)
-                    Text(modelCardSubtitle)
+                    Text("先选模型，再选版本。iPhone / iPad 推荐 Index-Translate 2B Q4_K_M。")
                         .font(.system(size: 11))
-                        .foregroundStyle(Palette.inkTertiary)
+                        .foregroundStyle(Palette.inkSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                Spacer()
+                Spacer(minLength: 0)
             }
-
-            Text("由 Bilibili Index 团队发布的多语言翻译模型。栞使用 llama.cpp 在本机运行 GGUF 权重，正文与译文不会离开设备。")
-                .font(.system(size: 11.5))
-                .foregroundStyle(Palette.inkSecondary)
-                .lineSpacing(3)
 
             HStack(spacing: 8) {
-                Label(modelStateLabel, systemImage: stateSymbol)
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(stateColor)
-                Spacer()
-                if app.modelStore.isImporting || app.modelStore.isDownloading {
-                    ProgressView().controlSize(.small)
+                Button("下载 Index \(ModelCatalog.defaultVariant.name) · \(ModelCatalog.defaultVariant.sizeLabel)") {
+                    requestDownload(ModelCatalog.defaultVariant)
                 }
+                .buttonStyle(PrimaryButtonStyle())
+
+                Button("从文件导入") { showImporter = true }
+                    .buttonStyle(SecondaryButtonStyle())
+                    .disabled(app.modelStore.downloadState.isActive)
             }
         }
-        .padding(.vertical, 4)
-        .overlay(alignment: .bottom) { PageRule() }
-        .padding(.bottom, 2)
+        .padding(.top, 4)
     }
 
-    private var stateSymbol: String {
-        if app.modelStore.model == nil { return "circle.dashed" }
+    private var loadFailureMessage: String? {
+        if case .failed(let message) = app.modelStore.loadState {
+            return message
+        }
+        return nil
+    }
+
+    private func modelIcon(for model: InstalledModel) -> some View {
+        let family = model.familyID.flatMap(ModelCatalog.family(id:)) ?? ModelCatalog.customFamily
+        return ZStack {
+            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                .fill(familyTint(family).opacity(0.12))
+                .frame(width: 46, height: 46)
+            Image(systemName: familySymbol(family))
+                .font(.system(size: 19, weight: .light))
+                .foregroundStyle(familyTint(family))
+        }
+    }
+
+    private func modelSubtitle(_ model: InstalledModel) -> String {
+        var parts = [model.sizeLabel]
+        parts.append(model.isBundled ? "随应用内置" : "已保存到本机")
+        if let count = model.partCountLabel {
+            parts.append(count)
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    private func stateSymbol(for model: InstalledModel) -> String {
+        if !model.isComplete { return "exclamationmark.triangle" }
         switch app.modelStore.loadState {
         case .failed: return "exclamationmark.triangle"
         case .loading: return "arrow.triangle.2.circlepath"
@@ -828,8 +1043,8 @@ struct ModelSettingsView: View {
         }
     }
 
-    private var stateColor: Color {
-        if app.modelStore.model == nil { return Palette.inkTertiary }
+    private func stateColor(for model: InstalledModel) -> Color {
+        if !model.isComplete { return Palette.vermilion }
         switch app.modelStore.loadState {
         case .failed: return Palette.vermilion
         case .ready: return Palette.moss
@@ -837,44 +1052,718 @@ struct ModelSettingsView: View {
         }
     }
 
-    private var modelStateLabel: String {
-        if app.modelStore.model == nil {
-            switch app.modelStore.downloadState {
-            case .preparing(let source): return "正在连接\(source.label)…"
-            case .downloading(let source, _, _): return "正在从\(source.label)下载…"
-            case .verifying(let source): return "正在校验\(source.label)的文件…"
-            case .cancelled: return "下载已取消"
-            case .failed: return "下载失败"
-            default: return "尚未安装模型"
-            }
+    private func modelStateLabel(_ model: InstalledModel) -> String {
+        if !model.isComplete {
+            return "分片不完整，无法加载"
         }
-        if app.modelStore.isImporting { return "正在导入模型…" }
-        if let name = app.modelStore.model?.name, ModelQuant(fileName: name) == nil {
-            return "已安装自定义模型文件"
+        switch app.modelStore.loadState {
+        case .idle: return "尚未加载"
+        case .loading: return "正在加载模型…"
+        case .ready: return "模型已就绪"
+        case .failed: return "加载失败"
         }
-        return app.modelStore.loadState.label
     }
 
-    private func installedCard(_ model: InstalledModel) -> some View {
-        VStack(alignment: .leading, spacing: 13) {
-            HStack {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("已安装")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(Palette.moss)
-                    Text(model.displayName)
-                        .font(.system(size: 13, weight: .semibold))
+    private var prewarmTitle: String {
+        app.modelStore.loadState == .ready ? "重新预热" : "预热模型"
+    }
+
+    private func canPrewarm(_ model: InstalledModel, compatibility: ModelCompatibility?) -> Bool {
+        guard model.isComplete else { return false }
+        guard app.modelStore.loadState != .loading else { return false }
+        guard !app.translation.activity.isBusy else { return false }
+        guard let compatibility else { return true }
+        return compatibility.isSupported
+    }
+
+    private func prewarm() {
+        Task {
+            do {
+                try await app.translation.prepareModel()
+                app.showToast("模型已加载", symbol: "cpu.fill")
+            } catch {
+                // The failure is shown through loadState on the page.
+            }
+        }
+    }
+
+    private func focusCurrentModel(_ model: InstalledModel) {
+        selectedFamilyID = model.familyID ?? ModelCatalog.customFamilyID
+        variantFilter = .installed
+    }
+
+    // MARK: Family selector
+
+    private var familySelector: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .lastTextBaseline) {
+                Text("模型")
+                    .font(Typo.section(17))
+                    .foregroundStyle(Palette.ink)
+                Spacer()
+                Text("\(app.modelStore.models.filter(\.isComplete).count) 个已安装")
+                    .font(.system(size: 10.5, design: .rounded))
+                    .foregroundStyle(Palette.inkTertiary)
+            }
+            PageRule()
+
+            ScrollView(.horizontal) {
+                HStack(spacing: 10) {
+                    ForEach(ModelCatalog.selectableFamilies) { family in
+                        familyCard(family)
+                    }
+                }
+                .padding(.vertical, 1)
+            }
+            .pageScrollIndicators()
+        }
+    }
+
+    private func familyCard(_ family: ModelFamily) -> some View {
+        let selected = selectedFamilyID == family.id
+        let installedCount = app.modelStore.installedCount(for: family)
+        let isCurrent = app.modelStore.model.map { model in
+            if family.isCustom {
+                return model.familyID == nil
+            }
+            return model.familyID == family.id
+        } ?? false
+
+        return Button {
+            withAnimation(.easeOut(duration: 0.16)) {
+                selectedFamilyID = family.id
+                if family.isCustom {
+                    variantFilter = .all
+                }
+            }
+        } label: {
+            VStack(alignment: .leading, spacing: 7) {
+                HStack(spacing: 8) {
+                    Image(systemName: familySymbol(family))
+                        .font(.system(size: 13, weight: .regular))
+                        .foregroundStyle(familyTint(family))
+                    Text(family.name)
+                        .font(.system(size: 13, weight: .semibold, design: .serif))
                         .foregroundStyle(Palette.ink)
                         .lineLimit(1)
-                    Text("\(model.sizeLabel) · \(model.isBundled ? "随应用内置" : "已保存到本机")")
-                        .font(.system(size: 11))
+                    Spacer(minLength: 4)
+                    if installedCount > 0 {
+                        Text("\(installedCount)")
+                            .font(.system(size: 9.5, weight: .semibold, design: .rounded))
+                            .foregroundStyle(Palette.moss)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Capsule().fill(Palette.moss.opacity(0.11)))
+                    }
+                }
+
+                Text(familyCardMeta(family))
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(Palette.inkTertiary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+
+                HStack(spacing: 5) {
+                    if isCurrent {
+                        Circle().fill(Palette.moss).frame(width: 5, height: 5)
+                        Text("使用中")
+                            .foregroundStyle(Palette.moss)
+                    } else if installedCount > 0 {
+                        Text("已安装 \(installedCount) 个版本")
+                            .foregroundStyle(Palette.inkSecondary)
+                    } else {
+                        Text(family.isCustom ? "导入自己的模型" : "尚未安装")
+                            .foregroundStyle(Palette.inkTertiary)
+                    }
+                }
+                .font(.system(size: 10, weight: .medium))
+            }
+            .padding(12)
+            .frame(width: 212, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 13, style: .continuous)
+                    .fill(selected ? Palette.vermilionSoft : Palette.surface.opacity(0.92))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 13, style: .continuous)
+                    .stroke(
+                        selected ? Palette.vermilion.opacity(0.30) : Palette.line.opacity(0.55),
+                        lineWidth: selected ? 0.9 : 0.6
+                    )
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .macHoverRow(cornerRadius: 13)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    // MARK: Family summary
+
+    @ViewBuilder
+    private var familySummary: some View {
+        if let family = selectedFamily {
+            VStack(alignment: .leading, spacing: 11) {
+                HStack(alignment: .top, spacing: 12) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 13, style: .continuous)
+                            .fill(familyTint(family).opacity(0.11))
+                            .frame(width: 46, height: 46)
+                        Image(systemName: familySymbol(family))
+                            .font(.system(size: 19, weight: .light))
+                            .foregroundStyle(familyTint(family))
+                    }
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(family.name)
+                            .font(Typo.bookTitle(20))
+                            .foregroundStyle(Palette.ink)
+                        Text("\(family.publisher) · \(family.parameterLabel)")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(Palette.inkTertiary)
+                    }
+                    Spacer(minLength: 6)
+                }
+
+                Text(family.summary)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Palette.inkSecondary)
+                    .lineSpacing(3)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                HStack(spacing: 6) {
+                    metaChip(family.languageLabel)
+                    metaChip(family.license)
+                    metaChip(family.badge)
+                }
+
+                Text(family.notes)
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(Palette.inkTertiary)
+                    .lineSpacing(2.5)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                if !family.isCustom {
+                    compatibilitySummary(for: family)
+                }
+
+                HStack(spacing: 14) {
+                    if let source = family.sourceURL {
+                        Button("模型主页") { openURL(source) }
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(Palette.vermilion)
+                            .buttonStyle(.plain)
+                            .macHoverRow(cornerRadius: 10)
+                    }
+                    if !family.isCustom, let downloadPage = family.downloadPageURL {
+                        Button("GGUF 仓库") { openURL(downloadPage) }
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(Palette.inkSecondary)
+                            .buttonStyle(.plain)
+                            .macHoverRow(cornerRadius: 10)
+                    }
+                    if family.repository != nil {
+                        Text("下载源：魔搭 → Hugging Face")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(Palette.inkTertiary)
+                            .lineLimit(2)
+                    }
+                    Spacer(minLength: 0)
+                }
+            }
+            .padding(16)
+            .background(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(Palette.surface.opacity(0.58))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .stroke(Palette.line.opacity(0.40), lineWidth: 0.6)
+            )
+        }
+    }
+
+    @ViewBuilder
+    private func compatibilitySummary(for family: ModelFamily) -> some View {
+        let compatible = family.variants.filter {
+            deviceAssessment.compatibility(for: $0, requiresStorage: false).isSupported
+        }
+        let blocked = family.variants.filter {
+            !deviceAssessment.compatibility(for: $0, requiresStorage: false).isSupported
+        }
+        let recommended = ModelCatalog.recommendedVariant(
+            for: family,
+            memoryGB: deviceAssessment.memoryGB
+        )
+
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                Image(systemName: compatible.isEmpty ? "exclamationmark.circle" : "checkmark.circle")
+                    .font(.system(size: 10, weight: .semibold))
+                Text(compatible.isEmpty
+                     ? "本机无法运行这个模型"
+                     : (compatible.count == family.variants.count
+                        ? "本机可运行全部 \(family.variants.count) 个版本"
+                        : "本机可运行 \(compatible.count) / \(family.variants.count) 个版本"))
+                    .font(.system(size: 10.5, weight: .medium))
+            }
+            .foregroundStyle(compatible.isEmpty ? Palette.vermilion : Palette.moss)
+
+            if let recommended {
+                Text("推荐 \(recommended.name) · \(recommended.sizeLabel)")
+                    .font(.system(size: 10.5, design: .rounded))
+                    .foregroundStyle(Palette.inkSecondary)
+            }
+
+            if !blocked.isEmpty {
+                if blocked.count == family.variants.count,
+                   family.variants.allSatisfy({ $0.requirement.platforms == [.macOS] }) {
+                    Text("此模型仅支持 macOS；iPhone / iPad 无法运行。")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(Palette.inkTertiary)
+                        .lineSpacing(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    Text("不可用：\(blocked.map { "\($0.name)（\(deviceAssessment.compatibility(for: $0, requiresStorage: false).badgeText)）" }.joined(separator: "、"))")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(Palette.inkTertiary)
+                        .lineSpacing(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+    }
+
+    private func metaChip(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 9.5, weight: .medium))
+            .foregroundStyle(Palette.inkSecondary)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3)
+            .background(Capsule().fill(Palette.paper.opacity(0.75)))
+            .overlay(Capsule().stroke(Palette.line.opacity(0.45), lineWidth: 0.5))
+            .lineLimit(1)
+    }
+
+    // MARK: Variant filters
+
+    private var variantFilterBar: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .lastTextBaseline) {
+                Text("版本")
+                    .font(Typo.section(17))
+                    .foregroundStyle(Palette.ink)
+                Spacer()
+                Text("\(filteredVariants.count) 个")
+                    .font(.system(size: 10.5, design: .rounded))
+                    .foregroundStyle(Palette.inkTertiary)
+            }
+            PageRule()
+
+            ScrollView(.horizontal) {
+                HStack(spacing: 7) {
+                    ForEach(ModelVariantFilter.allCases) { filter in
+                        variantFilterChip(filter)
+                    }
+                }
+                .padding(.vertical, 1)
+            }
+            .pageScrollIndicators()
+        }
+    }
+
+    private func variantFilterChip(_ filter: ModelVariantFilter) -> some View {
+        let selected = variantFilter == filter
+        let count = count(for: filter)
+        return Button {
+            withAnimation(.easeOut(duration: 0.16)) {
+                variantFilter = filter
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Text(filter.label)
+                    .font(.system(size: 12, weight: selected ? .semibold : .regular))
+                Text("\(count)")
+                    .font(.system(size: 9.5, weight: .medium, design: .rounded))
+                    .foregroundStyle(selected ? Palette.vermilion.opacity(0.70) : Palette.inkTertiary)
+            }
+            .foregroundStyle(selected ? Palette.vermilion : Palette.inkSecondary)
+            .padding(.horizontal, 11)
+            .frame(height: 32)
+            .background(Capsule().fill(selected ? Palette.vermilionSoft : Color.clear))
+            .overlay(
+                Capsule().stroke(
+                    selected ? Palette.vermilion.opacity(0.22) : Palette.line.opacity(0.55),
+                    lineWidth: 0.6
+                )
+            )
+            .contentShape(Capsule())
+            .minimumHitTarget()
+        }
+        .buttonStyle(.plain)
+        .macHoverRow(cornerRadius: 16)
+        .accessibilityLabel("\(filter.label)，\(count) 个版本")
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    // MARK: Variant list
+
+    @ViewBuilder
+    private var variantList: some View {
+        if filteredVariants.isEmpty {
+            EmptyStateView(
+                symbol: "line.3.horizontal.decrease.circle",
+                title: "这个筛选下没有版本",
+                message: variantFilter == .installed
+                    ? "这个模型还没有安装任何版本。切回“全部”下载一个。"
+                    : "换一个精度档位，或查看全部版本。"
+            ) {
+                Button("查看全部") {
+                    withAnimation(.easeOut(duration: 0.16)) { variantFilter = .all }
+                }
+                .buttonStyle(SecondaryButtonStyle())
+            }
+            .padding(.top, 2)
+        } else {
+            VStack(spacing: 0) {
+                ForEach(Array(filteredVariants.enumerated()), id: \.element.id) { index, variant in
+                    if index > 0 { PageRule() }
+                    variantRow(variant)
+                }
+            }
+        }
+    }
+
+    private func variantRow(_ variant: ModelVariant) -> some View {
+        let installed = app.modelStore.installedModel(for: variant)
+        let isCurrent = installed != nil && app.modelStore.model?.id == installed?.id
+        let isDownloadingThis = app.modelStore.downloadingVariant?.id == variant.id
+            && app.modelStore.downloadState.isActive
+        let compatibility = deviceAssessment.compatibility(
+            for: variant,
+            requiresStorage: installed == nil
+        )
+        let busy = app.translation.activity.isBusy || app.modelStore.loadState == .loading
+        let recommended = recommendedVariantID == variant.id
+
+        return HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    Text(variant.name)
+                        .font(.system(size: 13, weight: .semibold, design: .rounded))
+                        .foregroundStyle(Palette.ink)
+                    if recommended { modelTag("推荐", tint: Palette.gold) }
+                    if isCurrent { modelTag("使用中", tint: Palette.moss) }
+                    if installed != nil && !isCurrent { modelTag("已安装", tint: Palette.indigo) }
+                    if variant.isMemoryTight(memoryGB: deviceAssessment.memoryGB),
+                       compatibility.isSupported {
+                        modelTag("内存紧张", tint: Palette.gold)
+                    }
+                }
+
+                HStack(spacing: 5) {
+                    Text(variant.qualityNote)
+                    Text("·")
+                    Text(installed?.sizeLabel ?? variant.sizeLabel)
+                    if let part = variant.fileCountLabel {
+                        Text("·")
+                        Text(part)
+                    }
+                }
+                .font(.system(size: 11))
+                .foregroundStyle(Palette.inkTertiary)
+
+                if !compatibility.isSupported {
+                    Text(compatibility.badgeText)
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(Palette.vermilion)
+                } else if let installed, !installed.isComplete {
+                    Text("分片不完整，无法加载；请删除后重新下载。")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(Palette.vermilion)
+                }
+            }
+
+            Spacer(minLength: 8)
+
+            if isDownloadingThis {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("下载中")
+                        .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(Palette.inkTertiary)
                 }
-                Spacer()
-                Circle()
-                    .fill(Palette.moss)
-                    .frame(width: 7, height: 7)
+            } else if let installed {
+                HStack(spacing: 14) {
+                    if isCurrent {
+                        Text("当前")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(Palette.moss)
+                    } else if installed.isComplete, compatibility.isSupported {
+                        Button("使用") { use(variant, installed) }
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(busy ? Palette.inkTertiary : Palette.vermilion)
+                            .buttonStyle(.plain)
+                            .minimumHitTarget()
+                            .disabled(busy)
+                    } else {
+                        Button("不可用") { incompatibleCandidate = variant }
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(Palette.inkTertiary)
+                            .buttonStyle(.plain)
+                            .minimumHitTarget()
+                    }
+
+                    if !installed.isBundled {
+                        Button("删除") { deleteCandidate = installed }
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(Palette.inkSecondary)
+                            .buttonStyle(.plain)
+                            .minimumHitTarget()
+                            .disabled(busy && isCurrent)
+                    }
+                }
+            } else if compatibility.isSupported {
+                Button("下载") { requestDownload(variant) }
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(app.modelStore.downloadState.isActive ? Palette.inkTertiary : Palette.vermilion)
+                    .buttonStyle(.plain)
+                    .minimumHitTarget()
+                    .disabled(app.modelStore.downloadState.isActive || app.modelStore.isImporting)
+            } else {
+                Button {
+                    incompatibleCandidate = variant
+                } label: {
+                    HStack(spacing: 4) {
+                        Text("不可用")
+                        Image(systemName: "questionmark.circle")
+                            .font(.system(size: 9, weight: .semibold))
+                    }
+                }
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(Palette.inkTertiary)
+                .buttonStyle(.plain)
+                .minimumHitTarget()
+                .help(compatibility.detailText)
             }
+        }
+        .padding(.vertical, 11)
+    }
+
+    private func modelTag(_ text: String, tint: Color) -> some View {
+        Text(text)
+            .font(.system(size: 10, weight: .semibold))
+            .foregroundStyle(tint)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(Capsule().fill(tint.opacity(0.10)))
+    }
+
+    private func use(_ variant: ModelVariant, _ installed: InstalledModel) {
+        app.modelStore.select(installed)
+        Task {
+            do {
+                try await app.translation.prepareModel()
+                app.showToast("已切换到 \(variant.name)", symbol: "cpu.fill")
+            } catch {
+                // The failure is shown through loadState on the page.
+            }
+        }
+    }
+
+    private func requestDownload(_ variant: ModelVariant) {
+        guard !app.modelStore.downloadState.isActive, !app.modelStore.isImporting else { return }
+        let compatibility = deviceAssessment.compatibility(for: variant, requiresStorage: true)
+        guard compatibility.isSupported else {
+            incompatibleCandidate = variant
+            return
+        }
+        if variant.totalBytes >= largeDownloadThreshold {
+            downloadCandidate = variant
+        } else {
+            startDownload(variant)
+        }
+    }
+
+    private func startDownload(_ variant: ModelVariant) {
+        downloadCandidate = nil
+        Task {
+            await app.modelStore.download(variant)
+            deviceAssessment = DeviceAssessment.current()
+            if app.modelStore.installedModel(for: variant) != nil {
+                app.showToast("\(variant.name) 下载完成", symbol: "cpu.fill")
+            }
+        }
+    }
+
+    private var downloadTitle: String {
+        guard let candidate = downloadCandidate,
+              let family = ModelCatalog.family(id: candidate.familyID) else {
+            return "下载模型？"
+        }
+        return "下载 \(family.name) · \(candidate.name)？"
+    }
+
+    // MARK: Download status
+
+    private var showsDownloadCard: Bool {
+        guard app.modelStore.downloadingVariant != nil else { return false }
+        switch app.modelStore.downloadState {
+        case .finished, .idle: return false
+        default: return true
+        }
+    }
+
+    private var downloadStatusCard: some View {
+        Group {
+            if let variant = app.modelStore.downloadingVariant,
+               let family = ModelCatalog.family(id: variant.familyID) {
+                VStack(alignment: .leading, spacing: 9) {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text("\(family.name) · \(variant.name)")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(Palette.ink)
+                        Spacer(minLength: 6)
+                        if let progress = app.modelStore.downloadProgress {
+                            Text("\(Int(progress * 100))%")
+                                .font(.system(size: 11, weight: .medium, design: .rounded))
+                                .foregroundStyle(Palette.inkTertiary)
+                        }
+                    }
+
+                    switch app.modelStore.downloadState {
+                    case .failed(let message):
+                        Text(message)
+                            .font(.system(size: 11))
+                            .foregroundStyle(Palette.vermilion)
+                            .lineSpacing(2)
+                            .fixedSize(horizontal: false, vertical: true)
+                        HStack(spacing: 8) {
+                            Button("重试下载") { startDownload(variant) }
+                                .buttonStyle(SecondaryButtonStyle())
+                            Button("关闭") { app.modelStore.clearDownloadState() }
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(Palette.inkSecondary)
+                                .buttonStyle(.plain)
+                        }
+                    case .cancelled:
+                        Text("下载已取消；已经完成的分片会保留，再次下载会接着用。")
+                            .font(.system(size: 11))
+                            .foregroundStyle(Palette.inkSecondary)
+                            .lineSpacing(2)
+                        HStack(spacing: 8) {
+                            Button("继续下载") { startDownload(variant) }
+                                .buttonStyle(SecondaryButtonStyle())
+                            Button("关闭") { app.modelStore.clearDownloadState() }
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(Palette.inkSecondary)
+                                .buttonStyle(.plain)
+                        }
+                    default:
+                        Text(downloadStatusLine)
+                            .font(.system(size: 11))
+                            .foregroundStyle(Palette.inkSecondary)
+
+                        if let progress = app.modelStore.downloadProgress {
+                            ProgressTrack(value: progress, height: 3)
+                        } else {
+                            ProgressView()
+                                .controlSize(.small)
+                                .tint(Palette.vermilion)
+                        }
+
+                        HStack(spacing: 8) {
+                            Text(downloadByteText)
+                            Spacer()
+                            if case .verifying = app.modelStore.downloadState {
+                                Text("正在校验并安装…")
+                                    .font(.system(size: 10.5, weight: .medium))
+                                    .foregroundStyle(Palette.inkTertiary)
+                            } else {
+                                Button("取消") { app.modelStore.cancelDownload() }
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundStyle(Palette.vermilion)
+                                    .buttonStyle(.plain)
+                            }
+                        }
+                        .font(.system(size: 11, design: .rounded))
+                        .foregroundStyle(Palette.inkTertiary)
+                    }
+                }
+                .padding(14)
+                .background(
+                    RoundedRectangle(cornerRadius: 13, style: .continuous)
+                        .fill(Palette.surface.opacity(0.90))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 13, style: .continuous)
+                        .stroke(Palette.line.opacity(0.50), lineWidth: 0.6)
+                )
+            }
+        }
+    }
+
+    private var downloadStatusLine: String {
+        let source = app.modelStore.downloadState.source?.label ?? "下载源"
+        var parts: [String] = []
+        switch app.modelStore.downloadState {
+        case .preparing: parts.append("正在连接 \(source)…")
+        case .downloading: parts.append("正在从 \(source) 下载")
+        case .verifying: parts.append("正在校验 \(source) 的文件…")
+        default: parts.append("正在准备下载…")
+        }
+        if let file = app.modelStore.downloadFileLabel {
+            parts.append(file)
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    private var downloadByteText: String {
+        let received = ByteCountFormatter.string(
+            fromByteCount: app.modelStore.downloadReceivedBytes,
+            countStyle: .file
+        )
+        let expected = ByteCountFormatter.string(
+            fromByteCount: app.modelStore.downloadExpectedBytes,
+            countStyle: .file
+        )
+        return "\(received) / \(expected)"
+    }
+
+    // MARK: Custom models
+
+    private var customSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .lastTextBaseline) {
+                Text("本地模型")
+                    .font(Typo.section(17))
+                    .foregroundStyle(Palette.ink)
+                Spacer()
+                Button {
+                    app.modelStore.refresh()
+                    deviceAssessment = DeviceAssessment.current()
+                } label: {
+                    Label("刷新", systemImage: "arrow.clockwise")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(Palette.inkSecondary)
+                }
+                .buttonStyle(.plain)
+            }
+            PageRule()
+
+            HStack(spacing: 8) {
+                Button("从文件导入") { showImporter = true }
+                    .buttonStyle(PrimaryButtonStyle())
+                    .disabled(app.translation.activity.isBusy || app.modelStore.downloadState.isActive)
+                #if os(macOS)
+                Button("打开模型文件夹") { openURL(AppFiles.models) }
+                    .buttonStyle(SecondaryButtonStyle())
+                #endif
+            }
+
+            Text("支持单文件 GGUF。多分片模型请把全部 00001-of-0000N 分片放进模型文件夹，再点刷新。")
+                .font(.system(size: 10.5))
+                .foregroundStyle(Palette.inkTertiary)
+                .lineSpacing(2)
 
             if let error = importError ?? app.modelStore.importError {
                 HStack(alignment: .top, spacing: 8) {
@@ -889,305 +1778,145 @@ struct ModelSettingsView: View {
                     }
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(Palette.vermilion)
+                    .buttonStyle(.plain)
                 }
             }
 
-            HStack(spacing: 8) {
-                Button {
-                    Task {
-                        do {
-                            try await app.translation.prepareModel()
-                            app.showToast("模型已加载", symbol: "cpu.fill")
-                        } catch {
-                            importError = error.localizedDescription
-                        }
-                    }
-                } label: {
-                    HStack(spacing: 6) {
-                        if app.modelStore.loadState == .loading {
-                            ProgressView().controlSize(.small).tint(.white)
-                        } else {
-                            Image(systemName: "bolt")
-                        }
-                        Text(app.modelStore.loadState == .ready ? "重新预热" : "预热模型")
+            let customModels = app.modelStore.models.filter { $0.familyID == nil }
+            if customModels.isEmpty {
+                EmptyStateView(
+                    symbol: "tray.and.arrow.down",
+                    title: "还没有自定义模型",
+                    message: "导入一个 GGUF 文件，或把分片放进模型文件夹后刷新。"
+                )
+            } else {
+                VStack(spacing: 0) {
+                    ForEach(Array(customModels.enumerated()), id: \.element.id) { index, model in
+                        if index > 0 { PageRule() }
+                        customRow(model)
                     }
                 }
-                .buttonStyle(PrimaryButtonStyle())
-                .disabled(app.modelStore.loadState == .loading)
-
-                if !model.isBundled {
-                    Button("重新导入") { showImporter = true }
-                        .buttonStyle(SecondaryButtonStyle())
-                    Button("移除") { showRemoveConfirmation = true }
-                        .buttonStyle(SecondaryButtonStyle())
-                }
             }
-
-            Picker("上下文长度", selection: Binding(
-                get: { app.translation.contextLength },
-                set: { app.translation.contextLength = $0 }
-            )) {
-                Text("4096（省内存）").tag(4096)
-                Text("8192（推荐）").tag(8192)
-                Text("16384（长文）").tag(16384)
-                #if os(macOS)
-                Text("32768（桌面实验）").tag(32768)
-                #endif
-            }
-            .font(.system(size: 11))
-            .disabled(app.modelStore.loadState == .loading)
-        }
-        .padding(.vertical, 4)
-        .overlay(alignment: .bottom) { PageRule() }
-        .padding(.bottom, 2)
-    }
-
-    private var modelCardSubtitle: String {
-        if let model = app.modelStore.model {
-            if let quant = ModelQuant(fileName: model.name) {
-                return "\(quant.rawValue) · \(model.sizeLabel) · 150 种语言"
-            }
-            return "自定义 GGUF · \(model.sizeLabel)"
-        }
-        let fallback = ModelQuant.q4KM
-        return "\(fallback.rawValue) · 约 \(fallback.sizeLabel) · 150 种语言"
-    }
-
-    // MARK: Quant versions
-
-    private var quantSection: some View {
-        SettingsSection(title: "量化版本") {
-            VStack(spacing: 0) {
-                ForEach(Array(ModelQuant.allCases.enumerated()), id: \.element) { index, quant in
-                    if index > 0 { PageRule() }
-                    quantRow(quant)
-                }
-            }
-            Text("可以同时保留多个版本；「使用」决定当前翻译加载哪一份，其余随时可删。")
-                .font(.system(size: 10.5))
-                .foregroundStyle(Palette.inkTertiary)
-                .padding(.top, 8)
         }
     }
 
-    private func quantRow(_ quant: ModelQuant) -> some View {
-        let installed = app.modelStore.installedModel(for: quant)
-        let isCurrent = installed != nil && app.modelStore.model?.id == installed?.id
-        let isDownloadingThis = app.modelStore.downloadState.isActive
-            && app.modelStore.downloadingQuant == quant
+    private func customRow(_ model: InstalledModel) -> some View {
+        let isCurrent = app.modelStore.model?.id == model.id
         let busy = app.translation.activity.isBusy || app.modelStore.loadState == .loading
 
         return HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
-                    Text(quant.rawValue)
-                        .font(.system(size: 13, weight: .semibold, design: .rounded))
+                    Text(model.displayName)
+                        .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(Palette.ink)
-                    if quant.isDefault { quantTag("推荐", tint: Palette.gold) }
-                    if isCurrent { quantTag("使用中", tint: Palette.moss) }
+                        .lineLimit(1)
+                    if isCurrent { modelTag("使用中", tint: Palette.moss) }
+                    if !model.isComplete { modelTag("分片不完整", tint: Palette.vermilion) }
                 }
-                Text("\(quant.qualityNote) · \(installed?.sizeLabel ?? quant.sizeLabel)")
+                Text("\(model.sizeLabel) · \(model.isBundled ? "随应用内置" : "已保存到本机")")
                     .font(.system(size: 11))
                     .foregroundStyle(Palette.inkTertiary)
             }
             Spacer(minLength: 8)
 
-            if isDownloadingThis {
-                HStack(spacing: 10) {
-                    if let progress = app.modelStore.downloadState.progress {
-                        Text("\(Int(progress * 100))%")
-                            .font(.system(size: 11, weight: .medium, design: .rounded))
-                            .foregroundStyle(Palette.inkTertiary)
-                    } else {
-                        ProgressView().controlSize(.small)
+            HStack(spacing: 14) {
+                if model.isComplete, !isCurrent {
+                    Button("使用") {
+                        app.modelStore.select(model)
+                        Task {
+                            do {
+                                try await app.translation.prepareModel()
+                                app.showToast("已切换模型", symbol: "cpu.fill")
+                            } catch { }
+                        }
                     }
-                    Button("取消") { app.modelStore.cancelDownload() }
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(Palette.vermilion)
-                        .buttonStyle(.plain)
-                }
-            } else if let installed {
-                HStack(spacing: 14) {
-                    if !isCurrent {
-                        Button("使用") { useQuant(quant, installed) }
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(busy ? Palette.inkTertiary : Palette.vermilion)
-                            .buttonStyle(.plain)
-                            .disabled(busy)
-                    }
-                    if !installed.isBundled {
-                        Button("删除") { deleteCandidate = installed }
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(Palette.inkSecondary)
-                            .buttonStyle(.plain)
-                            .disabled(busy && isCurrent)
-                    }
-                }
-            } else {
-                Button("下载") { downloadQuant(quant) }
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(app.modelStore.downloadState.isActive ? Palette.inkTertiary : Palette.vermilion)
+                    .foregroundStyle(busy ? Palette.inkTertiary : Palette.vermilion)
                     .buttonStyle(.plain)
-                    .disabled(app.modelStore.downloadState.isActive)
+                    .disabled(busy)
+                }
+                if !model.isBundled {
+                    Button("删除") { deleteCandidate = model }
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(Palette.inkSecondary)
+                        .buttonStyle(.plain)
+                        .disabled(busy && isCurrent)
+                }
+            }
+        }
+        .padding(.vertical, 11)
+    }
+
+    // MARK: Device
+
+    private var deviceSummary: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(alignment: .top, spacing: 12) {
+                Image(systemName: platformSymbol)
+                    .font(.system(size: 14, weight: .regular))
+                    .foregroundStyle(Palette.inkSecondary)
+                    .frame(width: 22, alignment: .center)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("本机 · \(deviceAssessment.memoryGB) GB 内存 · \(deviceAssessment.totalCores) 核")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(Palette.ink)
+                    Text("可用 \(formattedStorage(deviceAssessment.availableStorageBytes)) · 建议上下文 \(recommendedContextLengthLabel)")
+                        .font(.system(size: 10.5, design: .rounded))
+                        .foregroundStyle(Palette.inkTertiary)
+                }
+                Spacer(minLength: 8)
+                Button {
+                    deviceAssessment = DeviceAssessment.current()
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Palette.inkTertiary)
+                        .frame(width: 28, height: 28)
+                }
+                .buttonStyle(.plain)
+                .help("重新评估")
+            }
+
+            if let family = selectedFamily, !family.isCustom,
+               let recommended = ModelCatalog.recommendedVariant(for: family, memoryGB: deviceAssessment.memoryGB) {
+                Text("本机推荐：\(recommended.name) · \(recommended.sizeLabel)")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(Palette.moss)
+                    .padding(.leading, 34)
             }
         }
         .padding(.vertical, 10)
-    }
-
-    private func quantTag(_ text: String, tint: Color) -> some View {
-        Text(text)
-            .font(.system(size: 10, weight: .semibold))
-            .foregroundStyle(tint)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2)
-            .background(Capsule().fill(tint.opacity(0.10)))
-    }
-
-    private func useQuant(_ quant: ModelQuant, _ installed: InstalledModel) {
-        app.modelStore.select(installed)
-        Task {
-            do {
-                try await app.translation.prepareModel()
-                app.showToast("已切换到 \(quant.rawValue)", symbol: "cpu.fill")
-            } catch {
-                // 失败原因已通过 loadState 展示在页面上
-            }
-        }
-    }
-
-    private func downloadQuant(_ quant: ModelQuant) {
-        Task {
-            await app.modelStore.downloadQuant(quant)
-            if app.modelStore.installedModel(for: quant) != nil {
-                app.showToast("\(quant.rawValue) 下载完成", symbol: "cpu.fill")
-            }
-        }
-    }
-
-    private var installCard: some View {
-        VStack(alignment: .leading, spacing: 13) {
-            Text("安装模型")
-                .font(Typo.bookTitle(18))
-                .foregroundStyle(Palette.ink)
-            if let error = importError ?? app.modelStore.importError {
-                Text(error)
-                    .font(.system(size: 11))
-                    .foregroundStyle(Palette.vermilion)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            if app.modelStore.downloadState.isActive {
-                downloadProgress
-            } else {
-                if case .failed(let message) = app.modelStore.downloadState {
-                    Text(message)
-                        .font(.system(size: 11))
-                        .foregroundStyle(Palette.vermilion)
-                        .lineSpacing(2)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-
-                HStack(spacing: 8) {
-                    Button(downloadButtonTitle) {
-                        Task {
-                            await app.modelStore.downloadDefaultModel()
-                            if app.modelStore.isInstalled {
-                                app.showToast("模型下载完成", symbol: "cpu.fill")
-                            }
-                        }
-                    }
-                    .buttonStyle(PrimaryButtonStyle())
-
-                    Button("从文件导入") { showImporter = true }
-                        .buttonStyle(SecondaryButtonStyle())
-                }
-            }
-
-            Text("支持后台下载；中断后再次下载会尝试从断点续传。")
-                .font(.system(size: 10.5))
-                .foregroundStyle(Palette.inkTertiary)
-
-            HStack(spacing: 9) {
-                Text("下载顺序")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(Palette.inkTertiary)
-                Button("魔搭") { openURL(ModelDownloadSource.modelScope.pageURL) }
-                Text("→")
-                    .foregroundStyle(Palette.inkTertiary)
-                Button("Hugging Face") { openURL(ModelDownloadSource.huggingFace.pageURL) }
-            }
-            .font(.system(size: 11, weight: .medium))
-            .foregroundStyle(Palette.vermilion)
-            .buttonStyle(.plain)
-
-        }
-        .padding(.vertical, 4)
         .overlay(alignment: .bottom) { PageRule() }
-        .padding(.bottom, 2)
     }
 
-    private var downloadProgress: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(app.modelStore.downloadState.label)
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(Palette.ink)
-                Spacer()
-                if let progress = app.modelStore.downloadState.progress {
-                    Text("\(Int(progress * 100))%")
-                        .font(.system(size: 11, weight: .medium, design: .rounded))
-                        .foregroundStyle(Palette.inkTertiary)
-                }
-            }
-
-            if let progress = app.modelStore.downloadState.progress {
-                ProgressTrack(value: progress, height: 3)
-            } else {
-                ProgressView()
-                    .controlSize(.small)
-                    .tint(Palette.vermilion)
-            }
-
-            HStack(spacing: 8) {
-                if case .downloading(_, let received, let expected) = app.modelStore.downloadState {
-                    Text(downloadByteText(received: received, expected: expected))
-                } else {
-                    Text("正在准备大文件下载…")
-                }
-                Spacer()
-                Button("取消") {
-                    app.modelStore.cancelDownload()
-                }
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(Palette.vermilion)
-                .buttonStyle(.plain)
-            }
-            .font(.system(size: 11, design: .rounded))
-            .foregroundStyle(Palette.inkTertiary)
+    private var recommendedContextLengthLabel: Int {
+        if selectedFamily?.id == ModelCatalog.qwenFamilyID {
+            return min(8_192, deviceAssessment.recommendedContextLength)
         }
-        .padding(.vertical, 2)
+        return deviceAssessment.recommendedContextLength
     }
 
-    private var downloadButtonTitle: String {
-        switch app.modelStore.downloadState {
-        case .failed, .cancelled: return "重新下载模型"
-        default: return "下载模型 · 约 1.31 GB"
-        }
+    private var platformSymbol: String {
+        #if os(macOS)
+        "desktopcomputer"
+        #else
+        "ipad.and.iphone"
+        #endif
     }
 
-    private func downloadByteText(received: Int64, expected: Int64) -> String {
-        let receivedText = ByteCountFormatter.string(fromByteCount: received, countStyle: .file)
-        guard expected > 0 else { return "已下载 \(receivedText)" }
-        let expectedText = ByteCountFormatter.string(fromByteCount: expected, countStyle: .file)
-        return "\(receivedText) / \(expectedText)"
+    private func formattedStorage(_ bytes: Int64) -> String {
+        ByteCountFormatter.string(fromByteCount: max(0, bytes), countStyle: .file)
     }
+
+    // MARK: Privacy
 
     private var privacyCard: some View {
         VStack(alignment: .leading, spacing: 7) {
             Label("正文留在本机", systemImage: "lock.shield")
                 .font(.system(size: 11.5, weight: .semibold))
                 .foregroundStyle(Palette.inkSecondary)
-            Text("翻译在本地推理。应用只会访问小説家になろう的公开作品信息，不会把阅读内容发送到服务器。模型权重由 Index 团队以 Apache 2.0 许可发布。")
+            Text("翻译在本地推理。模型权重按各自许可证发布：Index-Translate 2B 与 Qwen4 均为 Apache 2.0。应用只会访问小説家になろう的公开作品信息，不会把阅读内容发送到服务器。Qwen4 是通用模型，译文可能存在误差，请以原文为准。")
                 .font(.system(size: 11))
                 .foregroundStyle(Palette.inkTertiary)
                 .lineSpacing(2.5)
@@ -1195,6 +1924,46 @@ struct ModelSettingsView: View {
         .padding(15)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 14).fill(Palette.moss.opacity(0.06)))
+    }
+
+    // MARK: Helpers
+
+    private func familyCardMeta(_ family: ModelFamily) -> String {
+        if family.isCustom { return "自定义 GGUF" }
+        if family.id == ModelCatalog.qwenFamilyID {
+            return "35B / 3B 激活 · 仅 macOS"
+        }
+        return "\(family.parameterLabel) · \(family.badge)"
+    }
+
+    private func familySymbol(_ family: ModelFamily) -> String {
+        switch family.id {
+        case ModelCatalog.qwenFamilyID: "sparkles"
+        case ModelCatalog.customFamilyID: "tray.and.arrow.down"
+        default: "cpu"
+        }
+    }
+
+    private func familyTint(_ family: ModelFamily) -> Color {
+        switch family.id {
+        case ModelCatalog.qwenFamilyID: Palette.vermilion
+        case ModelCatalog.customFamilyID: Palette.gold
+        default: Palette.moss
+        }
+    }
+
+    private var deleteTitle: String {
+        guard let target = deleteCandidate else { return "删除模型版本？" }
+        return "删除 \(target.displayName)？"
+    }
+
+    private func deleteMessage(for target: InstalledModel) -> String {
+        var message = "将从本机删除 \(target.displayName)（\(target.sizeLabel)）"
+        if target.isMultiPart {
+            message += "，共 \(target.files.count) 个分片"
+        }
+        message += "；其他版本不受影响。"
+        return message
     }
 }
 

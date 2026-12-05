@@ -135,13 +135,22 @@ final class TranslationCoordinator {
 
     func prepareModel() async throws {
         guard let model = modelStore.model else { throw TranslationError.noModel }
-        if await backend.matches(modelURL: model.url, contextLength: contextLength) { return }
+        let runtime = model.runtime
+        if await backend.matches(
+            modelURL: model.url,
+            contextLength: contextLength,
+            runtime: runtime
+        ) { return }
         modelStore.markLoading()
         activity = .preparingModel
         progress = 0
         progressText = ""
         do {
-            try await backend.load(modelURL: model.url, contextLength: contextLength)
+            try await backend.load(
+                modelURL: model.url,
+                contextLength: contextLength,
+                runtime: runtime
+            )
             modelStore.markReady()
             activity = .idle
         } catch {

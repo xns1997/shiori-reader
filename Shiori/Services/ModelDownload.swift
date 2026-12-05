@@ -13,21 +13,21 @@ enum ModelDownloadSource: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    func downloadURL(fileName: String) -> URL {
+    func downloadURL(repository: String, fileName: String) -> URL {
         switch self {
         case .modelScope:
-            URL(string: "https://modelscope.cn/api/v1/models/IndexTeam/Index-Translate-2B-GGUF/repo?Revision=master&FilePath=\(fileName)")!
+            URL(string: "https://modelscope.cn/api/v1/models/\(repository)/repo?Revision=master&FilePath=\(fileName)")!
         case .huggingFace:
-            URL(string: "https://huggingface.co/IndexTeam/Index-Translate-2B-GGUF/resolve/main/\(fileName)")!
+            URL(string: "https://huggingface.co/\(repository)/resolve/main/\(fileName)")!
         }
     }
 
-    var pageURL: URL {
+    func pageURL(repository: String) -> URL {
         switch self {
         case .modelScope:
-            URL(string: "https://modelscope.cn/models/IndexTeam/Index-Translate-2B-GGUF")!
+            URL(string: "https://modelscope.cn/models/\(repository)")!
         case .huggingFace:
-            URL(string: "https://huggingface.co/IndexTeam/Index-Translate-2B-GGUF")!
+            URL(string: "https://huggingface.co/\(repository)")!
         }
     }
 }
@@ -145,7 +145,10 @@ final class ModelFileDownloadTask: NSObject, URLSessionDownloadDelegate, @unchec
                 withIdentifier: backgroundIdentifier
             )
             configuration.timeoutIntervalForRequest = 60
-            configuration.timeoutIntervalForResource = 60 * 60
+            // A Qwen4 shard can be 20+ GB; a one-hour resource limit would
+            // fail a slow but healthy connection. Request-level timeouts still
+            // catch a stalled transfer.
+            configuration.timeoutIntervalForResource = 60 * 60 * 6
             configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
             configuration.waitsForConnectivity = true
             configuration.allowsCellularAccess = true

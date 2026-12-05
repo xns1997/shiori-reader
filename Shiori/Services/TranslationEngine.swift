@@ -13,6 +13,7 @@ actor LocalLlamaBackend {
     #endif
     private var loadedPath: String?
     private var loadedContextLength: Int = 0
+    private var loadedRuntime: ModelRuntime?
     private var budget: InferenceBudget?
 
     var isLoaded: Bool {
@@ -25,17 +26,23 @@ actor LocalLlamaBackend {
 
     var loadedContext: Int { loadedContextLength }
 
-    func matches(modelURL: URL, contextLength: Int) -> Bool {
+    func matches(modelURL: URL, contextLength: Int, runtime: ModelRuntime) -> Bool {
         #if canImport(LlamaBridge)
-        return loadedPath == modelURL.path && loadedContextLength == contextLength && runner != nil
+        return loadedPath == modelURL.path
+            && loadedContextLength == contextLength
+            && loadedRuntime == runtime
+            && runner != nil
         #else
         return false
         #endif
     }
 
-    func load(modelURL: URL, contextLength: Int = 8_192) throws {
+    func load(modelURL: URL, contextLength: Int = 8_192, runtime: ModelRuntime) throws {
         #if canImport(LlamaBridge)
-        if loadedPath == modelURL.path, loadedContextLength == contextLength, runner != nil {
+        if loadedPath == modelURL.path,
+           loadedContextLength == contextLength,
+           loadedRuntime == runtime,
+           runner != nil {
             return
         }
         unload()
@@ -45,17 +52,39 @@ actor LocalLlamaBackend {
             contextLength: contextLength,
             threadCount: Int(currentBudget.generationThreads),
             batchThreadCount: Int(currentBudget.batchThreads),
-            batchSize: Int(currentBudget.batchSize)
+            batchSize: Int(currentBudget.batchSize),
+            options: Self.bridgeOptions(for: runtime)
         )
         runner = created
         runnerBox.set(created)
         loadedPath = modelURL.path
         loadedContextLength = contextLength
+        loadedRuntime = runtime
         budget = currentBudget
         #else
         throw TranslationError.engineUnavailable
         #endif
     }
+
+    #if canImport(LlamaBridge)
+    private static func bridgeOptions(for runtime: ModelRuntime) -> LlamaModelOptions {
+        LlamaModelOptions(
+            promptStyle: runtime.promptStyle == .qwen4ReasoningOff
+                ? .qwen4ReasoningOff
+                : .chatML,
+            sampling: LlamaSampling(
+                temperature: Float(runtime.sampling.temperature),
+                topK: Int32(runtime.sampling.topK),
+                topP: Float(runtime.sampling.topP),
+                minP: Float(runtime.sampling.minP),
+                presencePenalty: Float(runtime.sampling.presencePenalty),
+                repetitionPenalty: Float(runtime.sampling.repetitionPenalty)
+            ),
+            lazyLoading: runtime.lazyLoading,
+            keepsEngramOnCPU: runtime.keepsEngramOnCPU
+        )
+    }
+    #endif
 
     @discardableResult
     func refreshBudget() -> InferenceBudget {
@@ -77,7 +106,7 @@ actor LocalLlamaBackend {
         guard let runner else { throw TranslationError.engineUnavailable }
         let currentBudget = refreshBudget()
         let output = try runner.complete(
-            prompt: LlamaRunner.chatMLPrompt(prompt),
+            userText: prompt,
             maxTokens: maxTokens
         )
         if currentBudget.cooldown > .zero, !Task.isCancelled {
@@ -98,6 +127,7 @@ actor LocalLlamaBackend {
         runner = nil
         loadedPath = nil
         loadedContextLength = 0
+        loadedRuntime = nil
         budget = nil
         #endif
     }

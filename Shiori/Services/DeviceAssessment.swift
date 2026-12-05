@@ -18,9 +18,6 @@ struct DeviceAssessment: Sendable {
         }
     }
 
-    static let modelDownloadBytes: Int64 = ModelQuant.q4KM.expectedBytes
-    static let downloadHeadroomBytes: Int64 = 256 * 1024 * 1024
-
     let performanceTier: PerformanceTier
     let memoryGB: Int
     let totalCores: Int
@@ -33,19 +30,20 @@ struct DeviceAssessment: Sendable {
     let isThermallyConstrained: Bool
     let isLowPowerMode: Bool
 
-    var canDownloadModel: Bool {
-        availableStorageBytes > Self.modelDownloadBytes + Self.downloadHeadroomBytes
-    }
-
-    var storageShortfallBytes: Int64 {
-        max(0, Self.modelDownloadBytes + Self.downloadHeadroomBytes - availableStorageBytes)
-    }
-
     var summary: String {
         "\(performanceTier.label) · \(memoryGB) GB 内存 · \(totalCores) 核"
     }
 
-    static func current(storageURL: URL = AppFiles.supportRoot) -> DeviceAssessment {
+    func compatibility(for variant: ModelVariant,
+                       requiresStorage: Bool = true) -> ModelCompatibility {
+        variant.compatibility(
+            memoryGB: memoryGB,
+            availableStorageBytes: availableStorageBytes,
+            requiresStorage: requiresStorage
+        )
+    }
+
+    static func current(storageURL: URL = AppFiles.models) -> DeviceAssessment {
         let capability = DeviceCapability.current
         let tier: PerformanceTier
         if capability.isSimulator {

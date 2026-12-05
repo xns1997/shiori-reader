@@ -11,20 +11,20 @@
 ## 这是什么
 
 - 一个 [小説家になろう](https://syosetu.com)（日本最大的网络小说投稿网站）的第三方客户端；
-- 内置**完全离线**的日译中翻译引擎：llama.cpp 驱动 Index-Translate 2B 模型，不需要联网、不需要 API Key、没有翻译额度；
+- 内置**完全离线**的日译中翻译引擎：llama.cpp 驱动 Index-Translate 2B（移动端默认）或 Qwen4-35B-A3B（macOS 桌面可选），不需要联网、不需要 API Key、没有翻译额度；
 - 一个带术语表、章节预翻译、逐段对照的**智能体翻译流水线**，而不只是「调一下模型」。
 
 ## 核心特性一览
 
 | 特性 | 说明 |
 | --- | --- |
-| 本地翻译 | Index-Translate 2B GGUF 模型经 llama.cpp 在设备上推理，全程离线 |
+| 本地翻译 | Index-Translate 2B 与 Qwen4-35B-A3B GGUF 经 llama.cpp 在设备上推理，全程离线 |
 | 翻译智能体 | 术语提取 → 术语解析 → 上下文感知的逐页翻译 → 结构化缓存 |
 | 术语表 | 公共 + 本书私有双层结构，智能体自动补全、自动去重 |
 | 预翻译 | 读本章时自动后台翻译下一话，翻页即达，无需等待 |
 | 三种阅读模式 | 原文 / 译文 / 左右对照 |
 | 章节衔接 | 章节尾部自动延续下章开头，消除「断章」感 |
-| 量化自选 | 12 个量化档位（0.99 GB – 3.9 GB）自己下载、切换、删除 |
+| 模型自选 | 先选模型，再按「全部 / 已安装 / 省空间 / 均衡 / 高精度」筛选版本；Index 12 档，Qwen4 3 档（仅 macOS） |
 | 批量管理 | 多选藏书一键「全部缓存」「全部翻译」（整本逐章），或清理缓存、移出书架 |
 | 章节选择 | 作品页与阅读器目录都可「选择」章节，用「后 10 / 20 / 50 章」圈范围后缓存或翻译所选 |
 | 翻译胶囊 | 阅读器右下角一个胶囊承载全部翻译操作与进度，多章任务显示「第 N 话 · 3 / 20 · 还剩 17 话」 |
@@ -34,7 +34,7 @@
 
 - [安装指南](安装指南.md) —— 用 Sideloadly 把 App 侧载到 iPhone / iPad
 - [阅读器](阅读器.md) —— 三种阅读模式、翻页排版、章节衔接
-- [本地翻译](本地翻译.md) —— 模型、量化档位、预翻译机制
+- [本地翻译](本地翻译.md) —— 模型选择、量化档位、Qwen4 要求、预翻译机制
 - [术语表](术语表.md) —— 双层术语表与翻译智能体
 - [书库与发现](书库与发现.md) —— 书架、排行、动画化作品、搜索
 - [数据与隐私](数据与隐私.md) —— 缓存管理、隐私边界
@@ -49,7 +49,7 @@
 
 ## 许可
 
-- 翻译模型 [Index-Translate](https://huggingface.co/IndexTeam) 采用 **Apache 2.0**（Index Team）
+- 翻译模型 [Index-Translate](https://huggingface.co/IndexTeam) 与 [Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B) 采用 **Apache 2.0**（Index Team / Qwen Team）
 - [llama.cpp](https://github.com/ggml-org/llama.cpp) 采用 **MIT**
 - 详见仓库根目录的 [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)
 

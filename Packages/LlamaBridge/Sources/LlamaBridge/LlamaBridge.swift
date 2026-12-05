@@ -23,6 +23,69 @@ public enum LlamaError: LocalizedError {
     }
 }
 
+// MARK: - Runtime options
+
+public enum LlamaPromptStyle: Sendable, Equatable {
+    case chatML
+    case qwen4ReasoningOff
+}
+
+public struct LlamaSampling: Sendable, Equatable {
+    public var temperature: Float
+    public var topK: Int32
+    public var topP: Float
+    public var minP: Float
+    public var presencePenalty: Float
+    public var repetitionPenalty: Float
+
+    public init(temperature: Float,
+                topK: Int32,
+                topP: Float,
+                minP: Float,
+                presencePenalty: Float,
+                repetitionPenalty: Float) {
+        self.temperature = temperature
+        self.topK = topK
+        self.topP = topP
+        self.minP = minP
+        self.presencePenalty = presencePenalty
+        self.repetitionPenalty = repetitionPenalty
+    }
+
+    public static let greedy = LlamaSampling(
+        temperature: 0,
+        topK: 0,
+        topP: 1,
+        minP: 0,
+        presencePenalty: 0,
+        repetitionPenalty: 1
+    )
+}
+
+public struct LlamaModelOptions: Sendable, Equatable {
+    public var promptStyle: LlamaPromptStyle
+    public var sampling: LlamaSampling
+    public var lazyLoading: Bool
+    public var keepsEngramOnCPU: Bool
+
+    public init(promptStyle: LlamaPromptStyle,
+                sampling: LlamaSampling,
+                lazyLoading: Bool,
+                keepsEngramOnCPU: Bool) {
+        self.promptStyle = promptStyle
+        self.sampling = sampling
+        self.lazyLoading = lazyLoading
+        self.keepsEngramOnCPU = keepsEngramOnCPU
+    }
+
+    public static let `default` = LlamaModelOptions(
+        promptStyle: .chatML,
+        sampling: .greedy,
+        lazyLoading: false,
+        keepsEngramOnCPU: false
+    )
+}
+
 /// A single, reusable llama.cpp session. Access must be serialized by the caller.
 public final class LlamaRunner: @unchecked Sendable {
     private var model: OpaquePointer?
@@ -34,6 +97,7 @@ public final class LlamaRunner: @unchecked Sendable {
     private var batchThreads: Int32 = 0
     private let cancelLock = NSLock()
     private var cancelled = false
+    private let options: LlamaModelOptions
 
     public private(set) var modelPath: String = ""
     public private(set) var contextLength: Int = 0
@@ -47,11 +111,13 @@ public final class LlamaRunner: @unchecked Sendable {
                 contextLength: Int = 4096,
                 threadCount: Int? = nil,
                 batchThreadCount: Int? = nil,
-                batchSize: Int = 512) throws {
+                batchSize: Int = 512,
+                options: LlamaModelOptions = .default) throws {
         _ = Self.backendInitialization
         let resolvedContextLength = min(max(256, contextLength), 1_048_576)
         self.modelPath = modelPath
         self.contextLength = resolvedContextLength
+        self.options = options
 
         let cores = ProcessInfo.processInfo.activeProcessorCount
         let threads = Int32(max(2, min(threadCount ?? max(2, cores / 2), 32)))
@@ -67,8 +133,29 @@ public final class LlamaRunner: @unchecked Sendable {
         modelParams.n_gpu_layers = 99
         #endif
         modelParams.split_mode = LLAMA_SPLIT_MODE_NONE
+        if options.lazyLoading {
+            modelParams.load_mode = LLAMA_LOAD_MODE_MMAP
+            modelParams.lazy_mode = LLAMA_LAZY_MODE_ON
+        }
 
-        guard let loadedModel = llama_model_load_from_file(modelPath, modelParams) else {
+        let loadedModel: OpaquePointer?
+        if options.keepsEngramOnCPU {
+            var overrides = [
+                llama_model_tensor_buft_override(pattern: nil, buft: ggml_backend_cpu_buffer_type()),
+                llama_model_tensor_buft_override(pattern: nil, buft: nil)
+            ]
+            loadedModel = "per_layer_token_embd".withCString { pattern in
+                overrides[0].pattern = pattern
+                return overrides.withUnsafeBufferPointer { buffer in
+                    modelParams.tensor_buft_overrides = buffer.baseAddress
+                    return llama_model_load_from_file(modelPath, modelParams)
+                }
+            }
+        } else {
+            loadedModel = llama_model_load_from_file(modelPath, modelParams)
+        }
+
+        guard let loadedModel else {
             throw LlamaError.modelLoad("无法读取 \(URL(fileURLWithPath: modelPath).lastPathComponent)")
         }
         model = loadedModel
@@ -238,10 +325,10 @@ public final class LlamaRunner: @unchecked Sendable {
         var produced = 0
         var position = tokens.count
 
-        guard let greedy = llama_sampler_init_greedy() else {
+        guard let sampler = makeSampler() else {
             throw LlamaError.contextCreation
         }
-        defer { llama_sampler_free(greedy) }
+        defer { llama_sampler_free(sampler) }
 
         while produced < outputBudget {
             if isCancelled { throw LlamaError.cancelled }
@@ -255,9 +342,9 @@ public final class LlamaRunner: @unchecked Sendable {
                 }
             }
             guard var batch = self.batch else { break }
-            let token = llama_sampler_sample(greedy, context, -1)
+            let token = llama_sampler_sample(sampler, context, -1)
             if llama_vocab_is_eog(vocab, token) { break }
-            llama_sampler_accept(greedy, token)
+            llama_sampler_accept(sampler, token)
 
             var piece = [CChar](repeating: 0, count: 256)
             var length = llama_token_to_piece(vocab, token, &piece, Int32(piece.count), 0, false)
@@ -303,6 +390,68 @@ public final class LlamaRunner: @unchecked Sendable {
         }
         guard !result.isEmpty else { throw LlamaError.emptyOutput }
         return result
+    }
+
+    private func makeSampler() -> UnsafeMutablePointer<llama_sampler>? {
+        let settings = options.sampling
+        guard settings.temperature > 0 else {
+            return llama_sampler_init_greedy()
+        }
+        guard let vocab else { return nil }
+        guard let chain = llama_sampler_chain_init(llama_sampler_chain_default_params()) else {
+            return nil
+        }
+        if settings.presencePenalty != 0 || settings.repetitionPenalty != 1 {
+            if let penalties = llama_sampler_init_penalties(
+                llama_vocab_n_tokens(vocab),
+                64,
+                settings.repetitionPenalty,
+                0,
+                settings.presencePenalty
+            ) {
+                llama_sampler_chain_add(chain, penalties)
+            }
+        }
+        if settings.topK > 0 {
+            llama_sampler_chain_add(chain, llama_sampler_init_top_k(settings.topK))
+        }
+        if settings.topP > 0, settings.topP < 1 {
+            llama_sampler_chain_add(chain, llama_sampler_init_top_p(settings.topP, 1))
+        }
+        if settings.minP > 0 {
+            llama_sampler_chain_add(chain, llama_sampler_init_min_p(settings.minP, 1))
+        }
+        llama_sampler_chain_add(chain, llama_sampler_init_temp(settings.temperature))
+        llama_sampler_chain_add(chain, llama_sampler_init_dist(42))
+        return chain
+    }
+
+    /// Wraps `userText` with the chat template selected for this model.
+    public func complete(userText: String,
+                         maxTokens: Int = 1200,
+                         onToken: ((String) -> Void)? = nil) throws -> String {
+        try complete(
+            prompt: Self.prompt(for: userText, style: options.promptStyle),
+            maxTokens: maxTokens,
+            onToken: onToken
+        )
+    }
+
+    public static func prompt(for userText: String, style: LlamaPromptStyle) -> String {
+        switch style {
+        case .chatML:
+            chatMLPrompt(userText)
+        case .qwen4ReasoningOff:
+            qwen4Prompt(userText)
+        }
+    }
+
+    /// Qwen4's chat template with `reasoning_effort=off`. The template pre-fills
+    /// an empty thinking block so generation starts directly with the answer.
+    public static func qwen4Prompt(_ userText: String) -> String {
+        "<|im_start|>system\nReasoning effort is set to off.<|im_end|>\n"
+            + "<|im_start|>user\n\(userText)<|im_end|>\n"
+            + "<|im_start|>assistant\n<think></think>"
     }
 
     /// Formats a prompt using the ChatML template shipped with Qwen 3.5 based
