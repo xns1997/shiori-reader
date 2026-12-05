@@ -159,6 +159,7 @@ struct ModelFile: Identifiable, Hashable, Sendable {
 enum ModelPromptStyle: String, Hashable, Sendable {
     case chatML
     case qwen4ReasoningOff
+    case miniCPM5ReasoningOff
 }
 
 struct ModelSampling: Hashable, Sendable {
@@ -188,6 +189,17 @@ struct ModelSampling: Hashable, Sendable {
         presencePenalty: 1.5,
         repetitionPenalty: 1
     )
+
+    /// MiniCPM5-2B's recommended non-thinking sampling, with a small
+    /// repetition penalty to reduce loops on long translation prompts.
+    static let miniCPM5NonThinking = ModelSampling(
+        temperature: 1.0,
+        topK: 0,
+        topP: 0.95,
+        minP: 0,
+        presencePenalty: 0,
+        repetitionPenalty: 1.05
+    )
 }
 
 struct ModelRuntime: Hashable, Sendable {
@@ -208,6 +220,13 @@ struct ModelRuntime: Hashable, Sendable {
         sampling: .qwen4NonThinking,
         lazyLoading: true,
         keepsEngramOnCPU: true
+    )
+
+    static let miniCPM5 = ModelRuntime(
+        promptStyle: .miniCPM5ReasoningOff,
+        sampling: .miniCPM5NonThinking,
+        lazyLoading: false,
+        keepsEngramOnCPU: false
     )
 }
 
@@ -335,6 +354,7 @@ enum ModelCompatibility: Equatable, Sendable {
 
 enum ModelCatalog {
     static let indexFamilyID = "index-translate-2b"
+    static let miniCPMFamilyID = "minicpm5-2b"
     static let qwenFamilyID = "qwen4-35b-a3b"
     static let customFamilyID = "custom"
 
@@ -342,7 +362,7 @@ enum ModelCatalog {
 
     static let downloadReserveBytes: Int64 = 512 * 1024 * 1024
 
-    static let families: [ModelFamily] = [indexFamily, qwenFamily]
+    static let families: [ModelFamily] = [indexFamily, miniCPMFamily, qwenFamily]
 
     static let selectableFamilies: [ModelFamily] = families + [customFamily]
 
@@ -445,6 +465,61 @@ enum ModelCatalog {
         )
     }()
 
+    // MARK: MiniCPM5-2B
+
+    static let miniCPMFamily: ModelFamily = {
+        let variants: [ModelVariant] = [
+            miniCPMVariant(
+                name: "Q4_K_M",
+                bits: 4,
+                qualityNote: "4-bit · 体积小，均衡之选",
+                recommendationRank: 100,
+                fileName: "MiniCPM5-2B-Q4_K_M.gguf",
+                byteCount: 1_561_318_368,
+                minimumMemoryGB: 4,
+                recommendedMemoryGB: 6
+            ),
+            miniCPMVariant(
+                name: "Q8_0",
+                bits: 8,
+                qualityNote: "8-bit · 接近无损",
+                recommendationRank: 60,
+                fileName: "MiniCPM5-2B-Q8_0.gguf",
+                byteCount: 2_679_710_688,
+                minimumMemoryGB: 6,
+                recommendedMemoryGB: 8
+            ),
+            miniCPMVariant(
+                name: "F16",
+                bits: 16,
+                qualityNote: "16-bit · 无损基线",
+                recommendationRank: 40,
+                fileName: "MiniCPM5-2B-F16.gguf",
+                byteCount: 5_039_006_688,
+                minimumMemoryGB: 8,
+                recommendedMemoryGB: 12
+            )
+        ]
+
+        return ModelFamily(
+            id: miniCPMFamilyID,
+            name: "MiniCPM5 2B",
+            shortName: "MiniCPM5",
+            publisher: "OpenBMB",
+            parameterLabel: "2.5B 参数",
+            languageLabel: "中 / 英",
+            license: "Apache 2.0",
+            summary: "面向端侧的中英双语通用模型，长上下文、指令遵循和工具调用能力突出；翻译依赖提示词约束，适合想要更通用能力的用户。",
+            notes: "Q4_K_M 1.56 GB，Q8_0 2.68 GB，F16 5.04 GB；iPhone、iPad、Mac 均可运行。原生上下文 131K，本机翻译建议 8192–16384。默认推荐 Q4_K_M。",
+            badge: "通用 · 全平台",
+            sourceURL: URL(string: "https://huggingface.co/openbmb/MiniCPM5-2B"),
+            downloadPageURL: URL(string: "https://huggingface.co/openbmb/MiniCPM5-2B-GGUF"),
+            repository: "openbmb/MiniCPM5-2B-GGUF",
+            isCustom: false,
+            variants: variants
+        )
+    }()
+
     // MARK: Qwen4-35B-A3B
 
     static let qwenFamily: ModelFamily = {
@@ -512,7 +587,7 @@ enum ModelCatalog {
     static let customFamily = ModelFamily(
         id: customFamilyID,
         name: "本地导入",
-        shortName: "本地导入",
+        shortName: "本地",
         publisher: "自定义",
         parameterLabel: "GGUF",
         languageLabel: "取决于模型",
@@ -526,6 +601,35 @@ enum ModelCatalog {
         isCustom: true,
         variants: []
     )
+
+    private static func miniCPMVariant(
+        name: String,
+        bits: Double,
+        qualityNote: String,
+        recommendationRank: Int,
+        fileName: String,
+        byteCount: Int64,
+        minimumMemoryGB: Int,
+        recommendedMemoryGB: Int
+    ) -> ModelVariant {
+        ModelVariant(
+            id: "\(miniCPMFamilyID).\(name)",
+            familyID: miniCPMFamilyID,
+            name: name,
+            bits: bits,
+            qualityNote: qualityNote,
+            isDefault: name == "Q4_K_M",
+            recommendationRank: recommendationRank,
+            files: [ModelFile(name: fileName, byteCount: byteCount)],
+            requirement: ModelRequirement(
+                platforms: Set(ModelPlatform.allCases),
+                minimumMemoryGB: minimumMemoryGB,
+                recommendedMemoryGB: recommendedMemoryGB,
+                note: "需要 \(minimumMemoryGB) GB 以上内存"
+            ),
+            runtime: .miniCPM5
+        )
+    }
 
     private static func qwenVariant(
         name: String,

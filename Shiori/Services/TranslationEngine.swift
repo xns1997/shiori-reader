@@ -69,9 +69,13 @@ actor LocalLlamaBackend {
     #if canImport(LlamaBridge)
     private static func bridgeOptions(for runtime: ModelRuntime) -> LlamaModelOptions {
         LlamaModelOptions(
-            promptStyle: runtime.promptStyle == .qwen4ReasoningOff
-                ? .qwen4ReasoningOff
-                : .chatML,
+            promptStyle: {
+                switch runtime.promptStyle {
+                case .qwen4ReasoningOff: .qwen4ReasoningOff
+                case .miniCPM5ReasoningOff: .miniCPM5ReasoningOff
+                case .chatML: .chatML
+                }
+            }(),
             sampling: LlamaSampling(
                 temperature: Float(runtime.sampling.temperature),
                 topK: Int32(runtime.sampling.topK),

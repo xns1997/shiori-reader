@@ -48,7 +48,7 @@ LM Studio 0.3.28 在「My Models」中加入 variant picker：先选模型，再
 - Unsloth 的硬件表：2-bit 约 12–16 GB 内存、3-bit 约 17–19 GB、4-bit 约 21–25 GB、8-bit 约 41 GB（不含 engram 的 SSD 懒加载策略）。官方 Q2_K 下载约 27.86 GB，Q4_K_M 约 32.90 GB，Q8_0 约 49.00 GB。
 - 非思考模式推荐采样：`temperature=0.7, top_p=0.8, top_k=20, min_p=0, presence_penalty=1.5`；本轮翻译使用非思考模式，避免把推理过程写进译文。
 - llama.cpp 运行建议：`--load-mode mmap --lazy-mode on -ot per_layer_token_embd=CPU`，让 engram 按需从 SSD 读取，不常驻内存。
-- Qwen4 是通用多模态模型，不是专用翻译模型；中文/日文能力好，但体积和首载成本远高于 Index-Translate 2B。
+- Qwen4 是通用模型，不是专用翻译模型；中文/日文能力好，但体积和首载成本远高于 Index-Translate 2B。
 
 来源：[Qwen4-35B-A3B 模型卡](https://huggingface.co/Qwen/Qwen4-35B-A3B)、[ggml-org GGUF](https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF)、[Unsloth 本地运行指南](https://unsloth.ai/docs/zh/mo-xing/qwen4)
 
@@ -200,7 +200,7 @@ Reasoning effort is set to off.<|im_end|>
    - 保持现有翻译提示词与缓存键不变，避免全量重译。
 7. 更新 `DeviceAssessment`：按变体判断，不再写死 Q4_K_M。
 8. 更新 `README.md`、`wiki/本地翻译.md`、`wiki/常见问题.md`（Qwen4 平台限制/首次加载说明）。
-9. 版本号：次版本 +1（新功能），`MARKETING_VERSION` → `1.8.0`；日常同步不递增 `CURRENT_PROJECT_VERSION`。
+9. 版本号：第一版 `1.8.0`；精简交互 + MiniCPM5 后升到 `1.9.0`；日常同步不递增 `CURRENT_PROJECT_VERSION`。
 
 ## 6. 验收标准
 
@@ -247,3 +247,24 @@ Reasoning effort is set to off.<|im_end|>
 3. ModelSettingsView 两级筛选与状态（再做视觉）。
 4. 构建、修复、文档、版本号。
 5. 截图核对（macOS 宽屏 + iPhone 窄屏）；不下载 28 GB 做端到端推理，只验证目录、状态与构建。
+
+## 9. 后续迭代：精简交互 + MiniCPM5 2B
+
+第一版上线后，主页面仍然把「当前使用 / 模型说明 / 设备 / 隐私」各做成一块，iPhone 首屏只能看到筛选条。第二版做减法：
+
+- **去掉主页面的大块说明**：模型简介、许可、体积门槛、下载源和兼容性列表全部收进模型标题右侧的信息弹层；主页面只保留当前模型条、模型 chip、模型标题、版本 chip、版本列表和一行页脚。
+- **模型卡片改为紧凑 chip**：4 个家族在 iPhone 上也能同屏；已安装用苔色圆点表示，不再占一张 100 pt 高的卡片。
+- **去掉「模型」「版本」两个重复的分节标题**：chip 与版本名本身已经表达层级，筛选 chip 直接跟在模型标题下。
+- **信息弹层去掉 header / footer**：不再用 `NavigationStack` 标题栏和「完成」工具条，只保留内容与右上角关闭按钮；iOS 仍可下滑关闭。
+- **当前模型条合并状态与操作**：体积、上下文、加载状态一行显示；上下文长度收进 `⋯` 菜单，「预热 / 重新预热」留在条内。
+- **页脚合并设备与隐私**：一行显示已安装数量、内存、可用空间与「正文不离开设备」，不再单独做设备卡和隐私卡。
+- **零计数的筛选 chip 隐藏**：例如 MiniCPM5 没有 2–3 bit 版本时，不显示「省空间 0」；切换模型时筛选回到「全部」。
+
+### MiniCPM5 2B 接入
+
+- 官方仓库：`openbmb/MiniCPM5-2B-GGUF`，单文件，Apache 2.0。
+- 版本：Q4_K_M 1.56 GB、Q8_0 2.68 GB、F16 5.04 GB；全平台，默认 Q4_K_M。
+- 提示词：官方 chat template，`<s>` BOS + 关闭思考块；采样 temperature 1.0 / top_p 0.95 / min_p 0 / repetition 1.05。
+- 验证：Q4_K_M 在 macOS 上加载 0.3 s、一次翻译生成 0.4 s，输出无额外说明；双平台构建通过。
+
+版本号随之从 `1.8.0` 升到 `1.9.0`。

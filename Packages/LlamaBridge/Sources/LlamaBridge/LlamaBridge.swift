@@ -28,6 +28,7 @@ public enum LlamaError: LocalizedError {
 public enum LlamaPromptStyle: Sendable, Equatable {
     case chatML
     case qwen4ReasoningOff
+    case miniCPM5ReasoningOff
 }
 
 public struct LlamaSampling: Sendable, Equatable {
@@ -59,6 +60,17 @@ public struct LlamaSampling: Sendable, Equatable {
         minP: 0,
         presencePenalty: 0,
         repetitionPenalty: 1
+    )
+
+    /// MiniCPM5-2B's recommended non-thinking sampling. The model card
+    /// suggests 1.0 / 0.95 and a small repetition penalty for loops.
+    public static let miniCPM5NonThinking = LlamaSampling(
+        temperature: 1.0,
+        topK: 0,
+        topP: 0.95,
+        minP: 0,
+        presencePenalty: 0,
+        repetitionPenalty: 1.05
     )
 }
 
@@ -380,6 +392,9 @@ public final class LlamaRunner: @unchecked Sendable {
         var result = String(decoding: outputBytes, as: UTF8.self)
             .replacingOccurrences(of: "<|im_end|>", with: "")
             .replacingOccurrences(of: "<|endoftext|>", with: "")
+            .replacingOccurrences(of: "<|im_start|>", with: "")
+            .replacingOccurrences(of: "</s>", with: "")
+            .replacingOccurrences(of: "<s>", with: "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         if let closing = result.range(of: "</think>") {
             result = String(result[closing.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -443,6 +458,8 @@ public final class LlamaRunner: @unchecked Sendable {
             chatMLPrompt(userText)
         case .qwen4ReasoningOff:
             qwen4Prompt(userText)
+        case .miniCPM5ReasoningOff:
+            miniCPM5Prompt(userText)
         }
     }
 
@@ -452,6 +469,13 @@ public final class LlamaRunner: @unchecked Sendable {
         "<|im_start|>system\nReasoning effort is set to off.<|im_end|>\n"
             + "<|im_start|>user\n\(userText)<|im_end|>\n"
             + "<|im_start|>assistant\n<think></think>"
+    }
+
+    /// MiniCPM5's chat template with the optional thinking block closed.
+    /// The template emits `<think>\n\n</think>\n\n` when thinking is off.
+    public static func miniCPM5Prompt(_ userText: String) -> String {
+        "<s><|im_start|>user\n\(userText)<|im_end|>\n"
+            + "<|im_start|>assistant\n<think>\n\n</think>\n\n"
     }
 
     /// Formats a prompt using the ChatML template shipped with Qwen 3.5 based

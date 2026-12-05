@@ -14,6 +14,14 @@ Apache License 2.0. Model weights are not included in this repository.
 https://github.com/bilibili/Index-Translate
 Full license: `Licenses/Apache-2.0.txt`.
 
+## MiniCPM5
+MiniCPM5-2B is released by OpenBMB under the Apache License 2.0.
+The GGUF conversion used by the app is published by OpenBMB. Model weights
+are not included in this repository.
+https://huggingface.co/openbmb/MiniCPM5-2B
+https://huggingface.co/openbmb/MiniCPM5-2B-GGUF
+Full license: `Licenses/Apache-2.0.txt`.
+
 ## Qwen4
 Qwen4-35B-A3B is released by the Qwen Team (Alibaba Group) under the
 Apache License 2.0. The GGUF conversion used by the app is published by

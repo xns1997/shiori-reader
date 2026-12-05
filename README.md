@@ -23,7 +23,7 @@ git clone https://github.com/xns1997/shiori-reader.git
 - 章首在正文内显示话数与标题；上一章末页在左、右页空白时，右页衔接下一章首页并显示上一章信息
 - 阅读排版可调：字号、行距、明朝 / 黑体、和纸 / 素白 / 墨夜 / 青瓷主题
 - 本地 GGUF 翻译（默认 `Index-Translate-2B.Q4_K_M.gguf`），原文 / 译文 / 左右对照三种阅读模式；Index-Translate 2B 的 12 个量化档位（0.99–3.90 GB）在应用内自行下载、切换、删除，切换时先备新再删旧
-- 多模型管理：新增 Qwen4-35B-A3B 官方 GGUF（3 个版本，仅 macOS，32 GB+ 内存）；按「模型 → 版本」二级筛选，版本行显示体积、分片数与本机兼容性，支持多分片后台下载、断点续传与整体校验
+- 多模型管理：Index-Translate 2B / MiniCPM5 2B / Qwen4-35B-A3B / 本地 GGUF；顶部模型 chip + 版本意图 chip 二级筛选，模型说明收进详情弹层，版本行显示体积、分片数与本机兼容性，支持多分片后台下载、断点续传与整体校验
 - 翻译中断可恢复：翻译途中被闪退/强制退出打断时，会在作品页提示「上次翻译被中断」，可一键从头重译那几话（不续接半成品输出）
 - 翻译操作与进度合并成阅读器右下角的一个胶囊：空闲时是「翻译本章 / 翻译下一话」，翻译中变成单条进度，显示第几话、已完成 / 总数与还剩多少话，并可随时取消（批量选择的多章任务同样在这里报进度）
 - 书名与章节标题独立翻译：术语表建立后先翻译本章标题，首次翻译时生成独立书名译名；原文标题始终保留，译文 / 对照模式的标题栏与目录显示译名
@@ -44,7 +44,7 @@ git clone https://github.com/xns1997/shiori-reader.git
 - 阅读器目录改为左边缘抽屉：支持拖拽关闭、遮罩点击关闭、章节搜索与当前话定位，每话显示已缓存 / 已翻译标记；macOS 与 iPad 指针悬停有底色与抬升反馈
 - 设置中提供集中式“数据管理”页：可删除整本书、单独删除本书译文，或展开到章节删除单章译文
 - 应用图标双版本（晴日书卷 / 月下书页）：在「设置 → 外观 → 应用图标」固定其一，或按可调的白天 / 夜晚时间自动切换；iOS 26.1 起切换会弹系统确认框（更早的系统会尝试静默）
-- 应用内直接下载翻译模型：Index-Translate 2B 与 Qwen4-35B-A3B 官方 GGUF；优先魔搭，失败后自动切换 Hugging Face，支持多分片、进度、取消、GGUF 校验与断点续传
+- 应用内直接下载翻译模型：Index-Translate 2B、MiniCPM5 2B 与 Qwen4-35B-A3B 官方 GGUF；优先魔搭，失败后自动切换 Hugging Face，支持多分片、进度、取消、GGUF 校验与断点续传
 - 用户数据、离线章节、模型与可清理缓存分层存储，大文件不进入 iCloud 备份
 - 排行榜支持日榜 / 周榜 / 月榜，并可在大类间筛选；动画化小说直接读取官方动画化作品页，按动画播出季度分组，可按年份切换
 - 搜索页提供异世界、转生、恶役千金、作弊、恋爱、奇幻、校园、日常、动画化、书籍化等预设标签
@@ -176,7 +176,7 @@ struct ChapterTranslation: Codable {
 - **用户数据**（`Application Support/Shiori`，随设备备份）：`library.json`、公共 / 本书私有术语表、阅读进度等。
 - **离线章节**（`Application Support/Shiori/Offline`，不进入 iCloud 备份）：自动缓存与手动“缓存全本”的章节、`chapter-pins.json`。放在这里是为了让用户主动离线保存的内容不会被系统清理 `Caches` 时一并清掉。
 - **设备评估**：读取 CPU 性能核/能效核、内存、可用存储、热状态和低电量模式；默认上下文长度与缓存上限按设备档位选择。
-- **模型**（不进入 iCloud 备份）：Index-Translate 2B 约 1.31 GB；Qwen4-35B-A3B 单个版本约 27.86–49.00 GB。macOS 放在 `~/Documents/Models`，方便同一份 GGUF 给其他工具使用；iOS / iPadOS 放在 `Application Support/Shiori/Models`，这是 App 自管数据的官方位置。移动设备删除 App 时，系统会连同该容器一起删除导入或下载的模型；macOS 的 `~/Documents/Models` 属于用户文件，卸载 App 不会自动删除。
+- **模型**（不进入 iCloud 备份）：Index-Translate 2B 约 1.31 GB；MiniCPM5 2B 约 1.56–5.04 GB；Qwen4-35B-A3B 单个版本约 27.86–49.00 GB。macOS 放在 `~/Documents/Models`，方便同一份 GGUF 给其他工具使用；iOS / iPadOS 放在 `Application Support/Shiori/Models`，这是 App 自管数据的官方位置。移动设备删除 App 时，系统会连同该容器一起删除导入或下载的模型；macOS 的 `~/Documents/Models` 属于用户文件，卸载 App 不会自动删除。
 - **可清理缓存**（`Library/Caches/Shiori`，不备份）：译文、TOC、模型下载暂存等可重新生成的缓存。
 - 旧版本的章节 / 译文 / TOC 会在升级后自动迁移到对应目录；macOS 旧模型会从 Application Support 迁移到 `~/Documents/Models`。原 `glossary.json` 拆分后保留为 `glossary.migrated.json`。
 - 模型下载暂存于 `Library/Caches/Shiori/ModelStaging`；取消或失败会保留已下载分片与续传数据，只有全部分片校验通过后才安装；安装失败的临时文件不会留下半个「已安装」版本。
@@ -198,10 +198,11 @@ struct ChapterTranslation: Codable {
 
 ### 应用内模型下载
 
-- 模型目录由 `ModelCatalog` 驱动：当前包含 Index-Translate 2B（12 个量化档位，0.99–3.90 GB）与 Qwen4-35B-A3B（官方 GGUF，3 个版本，27.86–49.00 GB）。
-- 模型页采用「模型 → 版本」二级筛选：一级卡片选择模型家族，二级 chip 按「全部 / 已安装 / 省空间 / 均衡 / 高精度」筛选版本；版本行显示体积、分片数和本机兼容性。
+- 模型目录由 `ModelCatalog` 驱动：当前包含 Index-Translate 2B（12 个量化档位，0.99–3.90 GB）、MiniCPM5 2B（官方 GGUF，Q4_K_M / Q8_0 / F16，1.56–5.04 GB，全平台）与 Qwen4-35B-A3B（官方 GGUF，3 个版本，27.86–49.00 GB，仅 macOS）。
+- 模型页采用「模型 → 版本」二级筛选：一级是紧凑模型 chip，二级 chip 按「全部 / 已安装 / 省空间 / 均衡 / 高精度」筛选版本；模型简介、许可、兼容性列表与链接收进信息按钮弹层，主页面只保留当前模型、版本列表和一行设备 / 隐私摘要。版本行显示体积、分片数和本机兼容性。
+- MiniCPM5 2B 是面向端侧的中英双语通用模型：Q4_K_M 1.56 GB（4 GB 内存起，建议 6 GB）、Q8_0 2.68 GB（6 GB 起，建议 8 GB）、F16 5.04 GB（8 GB 起，建议 12 GB）；iPhone、iPad、Mac 均可运行，默认推荐 Q4_K_M。
 - Qwen4 仅支持 macOS：Q2_K 需 32 GB 内存，Q4_K_M 需 48 GB，Q8_0 需 64 GB；建议内存分别为 48 / 64 / 96 GB。低于最低内存显示「内存不足」，达到最低但低于建议值显示「内存紧张」；iPhone / iPad 只显示「仅 macOS」。
-- Qwen4 每个版本由 3 个 GGUF 分片组成，下载时按顺序拉取并显示聚合进度；取消后已完成分片会保留，重试或切换下载源时无需从 0 开始。
+- Qwen4 每个版本由 3 个 GGUF 分片组成，下载时按顺序拉取并显示聚合进度；取消后已完成分片会保留，重试或切换下载源时无需从 0 开始。MiniCPM5 2B 与 Index-Translate 为单文件版本。
 - 安装前校验每个分片的 `GGUF` 文件头与字节长度，全部通过后才移入模型目录；任一分片失败不会留下半套「已安装」状态。
 - 下载顺序：**魔搭 → Hugging Face**。前一个源失败时自动切换到后一个；用户可以随时取消。
 - 下载前检查可用空间（总体积 + 512 MB 余量），建议使用 Wi-Fi；安装使用同卷 move，不额外复制整份模型。
@@ -283,9 +284,9 @@ Scripts/release-ios.sh --renew          # 免费证书 7 天到期，复用最�
 ### 依赖
 
 - **llama.cpp XCFramework**：已生成在 `Packages/LlamaBridge/Artifacts/llama.xcframework`（含 iOS 真机、iOS 模拟器与 macOS 切片）。如果该目录被清理，运行 `Scripts/fetch-llama.sh` 重新生成。
-- **翻译模型**（可选，运行时也可导入）：运行 `Scripts/fetch-model.sh`，或从 [IndexTeam/Index-Translate-2B-GGUF](https://huggingface.co/IndexTeam/Index-Translate-2B-GGUF) 下载 `Index-Translate-2B.Q4_K_M.gguf` 并放入 `Shiori/Resources/Models/`。Qwen4-35B-A3B 体积很大（单个版本 27.86 GB 起），建议在应用内按需下载，不要放进仓库。
+- **翻译模型**（可选，运行时也可导入）：运行 `Scripts/fetch-model.sh`，或从 [IndexTeam/Index-Translate-2B-GGUF](https://huggingface.co/IndexTeam/Index-Translate-2B-GGUF) 下载 `Index-Translate-2B.Q4_K_M.gguf` 并放入 `Shiori/Resources/Models/`。MiniCPM5 2B 与 Qwen4-35B-A3B 建议直接在应用内按需下载；Qwen4 体积很大（单个版本 27.86 GB 起），不要放进仓库。
 
-Index-Translate 2B 约 1.31 GB，Qwen4-35B-A3B 单个版本约 27.86–49.00 GB；权重都不纳入 git。
+Index-Translate 2B 约 1.31 GB，MiniCPM5 2B 约 1.56–5.04 GB，Qwen4-35B-A3B 单个版本约 27.86–49.00 GB；权重都不纳入 git。
 
 ## 翻译实现
 
@@ -303,5 +304,6 @@ Index-Translate 2B 约 1.31 GB，Qwen4-35B-A3B 单个版本约 27.86–49.00 GB�
 
 - llama.cpp — MIT
 - Index-Translate 2B — Apache 2.0（模型权重单独分发）
+- MiniCPM5-2B — Apache 2.0（模型权重单独分发，官方 GGUF 由 OpenBMB 发布）
 - Qwen4-35B-A3B — Apache 2.0（模型权重单独分发，官方 GGUF 由 ggml-org 转换）
 - 小説家になろう公开 API 与页面 — 依官方使用条款

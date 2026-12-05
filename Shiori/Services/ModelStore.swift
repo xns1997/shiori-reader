@@ -37,6 +37,9 @@ struct InstalledModel: Identifiable, Hashable, Sendable {
         if name.localizedCaseInsensitiveContains("qwen4") {
             return .qwen4
         }
+        if name.localizedCaseInsensitiveContains("minicpm5") {
+            return .miniCPM5
+        }
         return .chatMLGreedy
     }
 
