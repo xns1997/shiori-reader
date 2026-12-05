@@ -276,6 +276,16 @@ xcrun xctrace export --input Build/logs/leaks.trace --xpath '/trace-toc/run[@num
 
 发现应用自身泄漏或持续增长必须先修复；系统框架噪声要在提交说明里注明。
 
+同步 GitHub 前默认先清理旧构建并跑全量检查：
+
+```bash
+Scripts/clean-builds.sh --all --derived-data          # 先预览
+Scripts/clean-builds.sh --all --derived-data --apply  # 确认后清理
+Scripts/check-all.sh                                  # 静态检查 + macOS/iOS 构建
+```
+
+`check-all.sh` 会检查版本、许可证、README / wiki 图片引用与双平台构建；任何失败都不要 push。每次 push 前还应主动复盘：本次改动是否引入了需要新增或删除的检查项。
+
 要求：
 
 - Xcode 27+

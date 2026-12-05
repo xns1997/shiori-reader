@@ -59,10 +59,21 @@
 - `leaks` 输出要先区分应用代码与系统框架噪声；应用自身泄漏、反复打开关闭持续增长必须修复后再提交，系统框架噪声在提交说明中注明。
 - 在最终回复或 commit 说明里写出基线 / 峰值 / 静置值，以及是否发现应用代码泄漏。
 
-### 8. 提交前检查
+### 8. 本地旧构建清理
+- 开始 UI 测试或交付前，先运行 `Scripts/clean-builds.sh --all --derived-data` 预览，再加 `--apply` 清理。
+- 不保留旧版本 IPA / macOS zip / dmg / xcarchive / Instruments trace / DerivedData；需要保留的只有当前 `MARKETING_VERSION` 的发布产物。
+- `Build/`、trace 与 DerivedData 都是本地产物，不能进入 git；清理后再确认磁盘与 `git status`。
+
+### 9. GitHub 同步前默认全量检查
+- 每次准备 push 前默认运行 `Scripts/check-all.sh`；它负责 `git diff --check`、版本 / 许可证 / 截图引用、macOS + iOS 构建。任何一项失败都不得 push。
+- UI / 列表 / 图片 / 模型 / 缓存 / 长任务改动，额外执行 `Scripts/test-hygiene.sh` 的 preflight 与 Instruments Allocations + Leaks。
+- 主动复盘检查项：本次改动是否引入新风险（新格式、新依赖、新 UI、新第三方素材、新权限、新存储）？有就新增检查并更新脚本 / README / AGENTS；旧检查失效就删除或改写，不要机械保留死检查。
+- 在最终回复或 commit 说明中写明跑了哪些检查，以及为什么没有增加 / 删除检查项。
+
+### 10. 提交前检查
 - 版本号按改动级别递增；`CURRENT_PROJECT_VERSION` 只在分发时 +1。
 - macOS 与 iOS 均构建通过；`git diff --check` 无空白错误。
-- 逐项确认：`.gitignore` / README / wiki / 截图 / 关于披露 / 测试环境唯一 / 内存检查 / 版本 / 构建 / commit / push。
+- 逐项确认：`.gitignore` / README / wiki / 截图 / 关于披露 / 测试环境唯一 / 内存检查 / 旧构建清理 / 默认全量检查 / 版本 / 构建 / commit / push。
 
 ## 版本号约定
 

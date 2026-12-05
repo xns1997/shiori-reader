@@ -53,7 +53,10 @@ Config/Local/
 .idea/
 .vscode/
 
-# Test / coverage / profiling artifacts
+# Test / coverage / profiling / release artifacts
+*.xcarchive
+*.trace
+*.dmg
 *.xcresult
 *.xccovreport
 *.xccovarchive

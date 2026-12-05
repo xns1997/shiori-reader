@@ -350,3 +350,12 @@ Reasoning effort is set to off.<|im_end|>
 - Leaks：416 个 / 19,936 B，全部落在无 responsible library / frame 的系统 XPC / AppIntents 噪声，交互前后数量不变，未见应用代码泄漏信号。
 
 版本号 `1.12.1`。
+
+## 17. 本地构建清理与默认全量检查
+
+- `Scripts/clean-builds.sh --all --derived-data --apply` 清理了约 1.8 GB 旧构建：`Build/` 内 1.0–1.11.1 的 IPA / macOS zip / dmg / xcarchive / 日志 / trace，两个 Shiori DerivedData，以及 LlamaBridge 的 `.build` / `.swiftpm`。
+- `Scripts/check-all.sh` 成为 push 前默认检查：`git diff --check`、版本 / 许可证 / Markdown 图片引用、macOS + iOS 构建；失败即停止。
+- 每次 push 前主动复盘检查项：新格式、新依赖、新 UI、新第三方素材、新权限、新存储是否要求新增检查；失效检查删除或改写。
+- 本次全量检查结果：静态检查通过，macOS `BUILD SUCCEEDED`，iOS `BUILD SUCCEEDED`；无 UI 变化，截图不重拍。
+
+版本号 `1.12.2`。
