@@ -105,15 +105,15 @@ enum ModelQuant: String, CaseIterable, Identifiable, Sendable {
 
     var qualityNote: String {
         switch self {
-        case .q2K: "2-bit · 质量损失大"
-        case .q3KS, .q3KM, .q3KL: "3-bit · 质量损失明显"
-        case .iq4XS: "4-bit · 体积小"
-        case .q4KS: "4-bit · 略小略快"
-        case .q4KM: "4-bit · 均衡之选"
-        case .q5KS, .q5KM: "5-bit · 损失很低"
-        case .q6K: "6-bit · 损失很低"
-        case .q8: "8-bit · 接近无损"
-        case .f16: "16-bit · 无损基线"
+        case .q2K: "更省空间，质量一般"
+        case .q3KS, .q3KM, .q3KL: "省空间，质量够用"
+        case .iq4XS: "体积小，质量不错"
+        case .q4KS: "略小，速度更快"
+        case .q4KM: "推荐，体积与质量均衡"
+        case .q5KS, .q5KM: "更稳，占用适中"
+        case .q6K: "很稳，占用偏大"
+        case .q8: "接近原意，占用大"
+        case .f16: "最完整，占用最大"
         }
     }
 
@@ -348,8 +348,8 @@ enum ModelCompatibility: Equatable, Sendable {
         switch self {
         case .supported:
             "可用"
-        case .unsupportedPlatform(let label):
-            label == "macOS" ? "仅 macOS" : "仅 \(label)"
+        case .unsupportedPlatform(_):
+            "设备不支持"
         case .insufficientMemory(let requiredGB, _):
             "需 \(requiredGB) GB 内存"
         case .insufficientStorage(_, _):
@@ -361,8 +361,8 @@ enum ModelCompatibility: Equatable, Sendable {
         switch self {
         case .supported:
             return "当前设备可以运行这个版本。"
-        case .unsupportedPlatform(let label):
-            return "这个模型只提供 \(label) 版本；iPhone / iPad 无法运行。"
+        case .unsupportedPlatform(_):
+            return "这个模型不适合当前设备。请换用其他模型。"
         case .insufficientMemory(let requiredGB, let availableGB):
             return "需要至少 \(requiredGB) GB 内存，本机为 \(availableGB) GB。请换用更低量化版本，或在内存更大的 Mac 上使用。"
         case .insufficientStorage(let requiredBytes, let availableBytes):
@@ -481,14 +481,14 @@ enum ModelCatalog {
         return ModelFamily(
             id: indexFamilyID,
             name: "Index-Translate 2B",
-            shortName: "Index 2B",
+            shortName: "轻量",
             publisher: "Bilibili Index",
             parameterLabel: "2B 参数",
             languageLabel: "150 种语言",
             license: "Apache 2.0",
-            summary: "轻量多语言翻译模型，针对日文小说文体优化。iPhone、iPad、Mac 都能运行，是移动端的默认选择。",
-            notes: "Q4_K_M 是质量与体积的平衡点；手机建议 Q2–Q4，桌面可选 Q5 以上。",
-            badge: "轻量 · 全平台",
+            summary: "轻量翻译模型，针对日文小说文体优化；占用小、速度快，是默认选择。",
+            notes: "不确定就选推荐的 Q4_K_M。想要更省空间可以换小版本；想要更稳可以换大版本。",
+            badge: "轻量翻译",
             sourceURL: URL(string: "https://huggingface.co/IndexTeam/Index-Translate-2B-GGUF"),
             downloadPageURL: URL(string: "https://huggingface.co/IndexTeam/Index-Translate-2B-GGUF"),
             repository: "IndexTeam/Index-Translate-2B-GGUF",
@@ -504,7 +504,7 @@ enum ModelCatalog {
             miniCPMVariant(
                 name: "Q4_K_M",
                 bits: 4,
-                qualityNote: "4-bit · 体积小，均衡之选",
+                qualityNote: "推荐，体积小",
                 recommendationRank: 100,
                 fileName: "MiniCPM5-2B-Q4_K_M.gguf",
                 byteCount: 1_561_318_368,
@@ -514,7 +514,7 @@ enum ModelCatalog {
             miniCPMVariant(
                 name: "Q8_0",
                 bits: 8,
-                qualityNote: "8-bit · 接近无损",
+                qualityNote: "更接近原意",
                 recommendationRank: 60,
                 fileName: "MiniCPM5-2B-Q8_0.gguf",
                 byteCount: 2_679_710_688,
@@ -524,7 +524,7 @@ enum ModelCatalog {
             miniCPMVariant(
                 name: "F16",
                 bits: 16,
-                qualityNote: "16-bit · 无损基线",
+                qualityNote: "最完整，占用最大",
                 recommendationRank: 40,
                 fileName: "MiniCPM5-2B-F16.gguf",
                 byteCount: 5_039_006_688,
@@ -536,14 +536,14 @@ enum ModelCatalog {
         return ModelFamily(
             id: miniCPMFamilyID,
             name: "MiniCPM5 2B",
-            shortName: "MiniCPM5",
+            shortName: "通用",
             publisher: "OpenBMB",
             parameterLabel: "2.5B 参数",
             languageLabel: "中 / 英",
             license: "Apache 2.0",
-            summary: "面向端侧的中英双语通用模型，长上下文、指令遵循和工具调用能力突出；翻译依赖提示词约束，适合想要更通用能力的用户。",
-            notes: "Q4_K_M 1.56 GB，Q8_0 2.68 GB，F16 5.04 GB；iPhone、iPad、Mac 均可运行。原生上下文 131K，本机翻译建议 8192–16384。默认推荐 Q4_K_M。",
-            badge: "通用 · 全平台",
+            summary: "译文更自然，长章节更稳；占用比 Index 稍大，适合想要更好译文时选用。",
+            notes: "不确定就选推荐的 Q4_K_M。更大的版本更完整，但占用和等待时间也更高。",
+            badge: "通用译文",
             sourceURL: URL(string: "https://huggingface.co/openbmb/MiniCPM5-2B"),
             downloadPageURL: URL(string: "https://huggingface.co/openbmb/MiniCPM5-2B-GGUF"),
             repository: "openbmb/MiniCPM5-2B-GGUF",
@@ -559,7 +559,7 @@ enum ModelCatalog {
             qwenVariant(
                 name: "Q2_K",
                 bits: 2,
-                qualityNote: "2-bit · 内存占用最低，质量损失可见",
+                qualityNote: "最省内存，质量一般",
                 recommendationRank: 90,
                 files: [
                     ("Qwen4-35B-A3B-Q2_K-00001-of-00003.gguf", 10_948_256),
@@ -572,7 +572,7 @@ enum ModelCatalog {
             qwenVariant(
                 name: "Q4_K_M",
                 bits: 4,
-                qualityNote: "4-bit · 质量与体积均衡",
+                qualityNote: "推荐，质量与体积均衡",
                 recommendationRank: 100,
                 files: [
                     ("Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf", 10_948_032),
@@ -585,7 +585,7 @@ enum ModelCatalog {
             qwenVariant(
                 name: "Q8_0",
                 bits: 8,
-                qualityNote: "8-bit · 接近无损，磁盘与内存开销大",
+                qualityNote: "高质量，占用最大",
                 recommendationRank: 50,
                 files: [
                     ("Qwen4-35B-A3B-Q8_0-00001-of-00003.gguf", 10_948_032),
@@ -600,14 +600,14 @@ enum ModelCatalog {
         return ModelFamily(
             id: qwenFamilyID,
             name: "Qwen4 35B A3B",
-            shortName: "Qwen4 35B",
+            shortName: "高质量",
             publisher: "Qwen · Alibaba",
             parameterLabel: "35B 总参 / 3B 激活",
             languageLabel: "多语言",
             license: "Apache 2.0",
-            summary: "Qwen4 稀疏 MoE 通用模型，长上下文和多语言表达更自然；体积与内存开销远高于 2B 模型。",
-            notes: "仅 macOS。Q2_K 需 32 GB 内存，Q4_K_M 需 48 GB，Q8_0 需 64 GB；建议内存分别为 48 / 64 / 96 GB。首次加载会从磁盘读取大量权重，可能需要数分钟。",
-            badge: "大型 · 仅 macOS",
+            summary: "译文质量最高，适合在性能充足的设备上追求更好结果；体积和等待时间都明显更高。",
+            notes: "只适合内存很大的设备；第一次加载需要较长时间。日常阅读不建议作为首选。",
+            badge: "高质量",
             sourceURL: URL(string: "https://huggingface.co/Qwen/Qwen4-35B-A3B"),
             downloadPageURL: URL(string: "https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF"),
             repository: "ggml-org/Qwen4-35B-A3B-GGUF",

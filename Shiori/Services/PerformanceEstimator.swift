@@ -175,8 +175,8 @@ enum PerformanceConfidence: String, Codable, Sendable {
     var label: String {
         switch self {
         case .measured: "本机实测"
-        case .family: "同族校准"
-        case .estimated: "规格估算"
+        case .family: "参考同系列"
+        case .estimated: "初步估算"
         }
     }
 
@@ -270,7 +270,7 @@ enum PerformanceEstimator {
             prefill = median(exact.map(\.prefillTokensPerSecond))
             confidence = .measured
             sampleCount = exact.count
-            basis = "本机 \(exact.count) 次生成实测"
+            basis = "本机实测 \(exact.count) 次"
         } else if !family.isEmpty {
             let throughputs = family.compactMap { sample -> Double? in
                 guard let source = ModelCatalog.variant(id: sample.variantID) else { return nil }
@@ -295,14 +295,14 @@ enum PerformanceEstimator {
             confidence = exact.isEmpty ? .family : .measured
             sampleCount = exact.isEmpty ? family.count : exact.count
             basis = exact.isEmpty
-                ? "同家族 \(family.count) 次实测缩放"
-                : "本机 \(exact.count) 次生成实测"
+                ? "参考同系列实测 \(family.count) 次"
+                : "本机实测 \(exact.count) 次"
         } else {
             decode = fallbackDecode(activeBytes: activeBytes, variant: variant, profile: profile)
             prefill = fallbackPrefill(decode: decode)
             confidence = .estimated
             sampleCount = 0
-            basis = "设备档位规格估算"
+            basis = "按设备性能初步估算"
         }
 
         let chapterExact = store.chapterSamples.filter {
@@ -320,7 +320,7 @@ enum PerformanceEstimator {
             chapter = median(chapterExact.map { normalizedChapterSeconds($0) })
             chapterSamples = chapterExact.count
             finalConfidence = confidence == .measured ? .measured : confidence
-            finalBasis = "本机 \(chapterExact.count) 章实测"
+            finalBasis = "本机实测 \(chapterExact.count) 章"
         } else if !chapterFamily.isEmpty {
             let sourceDecode = median(chapterFamily.compactMap { sample -> Double? in
                 guard let source = ModelCatalog.variant(id: sample.variantID) else { return nil }
@@ -333,7 +333,7 @@ enum PerformanceEstimator {
             chapter = max(1, median(chapterFamily.map { normalizedChapterSeconds($0) }) * scale)
             chapterSamples = chapterFamily.count
             finalConfidence = confidence
-            finalBasis = "\(basis)；章节按同族实测缩放"
+            finalBasis = "\(basis)；章节参考同系列实测"
         } else {
             let promptTokens = chapterSourceCharacters * 0.55 + chapterCalls * 480
             let outputTokens = chapterSourceCharacters * 0.95
@@ -343,7 +343,7 @@ enum PerformanceEstimator {
             chapter = max(1, perChapter * pipelineFactor)
             chapterSamples = 0
             finalConfidence = confidence
-            finalBasis = "\(basis)；每章按 \(Int(chapterSourceCharacters)) 字、6 次调用估算"
+            finalBasis = "\(basis)；每章按 \(Int(chapterSourceCharacters)) 字估算"
         }
 
         let kvBytes = Int64(architecture?.kvBytesPerToken ?? Int(weightBytes / 10)) * Int64(max(256, contextLength))

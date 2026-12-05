@@ -860,7 +860,7 @@ struct ModelSettingsView: View {
             modelIcon(for: model, size: 34)
 
             VStack(alignment: .leading, spacing: 3) {
-                Text(model.displayName)
+                Text(modelTitle(model))
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(Palette.ink)
                     .lineLimit(1)
@@ -930,7 +930,7 @@ struct ModelSettingsView: View {
                 Text("尚未安装翻译模型")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(Palette.ink)
-                Text("推荐 Index 2B · Q4_K_M · 1.31 GB")
+                Text("推荐 Index 2B · 1.31 GB")
                     .font(.system(size: 10.5))
                     .foregroundStyle(Palette.inkTertiary)
             }
@@ -996,7 +996,14 @@ struct ModelSettingsView: View {
         case .failed: state = "加载失败"
         case .idle: state = "未加载"
         }
-        return "\(model.sizeLabel) · 上下文 \(app.translation.contextLength) · \(state)"
+        return "\(model.sizeLabel) · \(state)"
+    }
+
+    private func modelTitle(_ model: InstalledModel) -> String {
+        if let family = model.familyID.flatMap(ModelCatalog.family(id:)) {
+            return family.name
+        }
+        return model.displayName
     }
 
     private func modelIcon(for model: InstalledModel, size: CGFloat) -> some View {
@@ -1160,9 +1167,9 @@ struct ModelSettingsView: View {
             memoryGB: deviceAssessment.memoryGB
         )
         if let recommended {
-            return "\(family.parameterLabel) · 推荐 \(recommended.name)"
+            return "推荐版本 · \(recommended.sizeLabel)"
         }
-        return "\(family.parameterLabel) · 无可用版本"
+        return "暂无适合版本"
     }
 
     private func compatibilityShort(for family: ModelFamily) -> String {
@@ -1170,9 +1177,9 @@ struct ModelSettingsView: View {
         let compatible = family.variants.filter {
             deviceAssessment.compatibility(for: $0, requiresStorage: false).isSupported
         }
-        if compatible.isEmpty { return "本机不可用" }
-        if compatible.count == family.variants.count { return "本机可用" }
-        return "可用 \(compatible.count)/\(family.variants.count)"
+        if compatible.isEmpty { return "不适合这台设备" }
+        if compatible.count == family.variants.count { return "适合这台设备" }
+        return "部分版本可用"
     }
 
     private func compatibilityColor(for family: ModelFamily) -> Color {
@@ -1721,24 +1728,15 @@ struct ModelSettingsView: View {
     // MARK: Footer
 
     private var footer: some View {
-        HStack(alignment: .top, spacing: 6) {
+        HStack(spacing: 5) {
             Image(systemName: "lock.shield")
                 .font(.system(size: 9))
-                .padding(.top, 1)
-            VStack(alignment: .leading, spacing: 1) {
-                Text("本地推理 · 正文不离开设备")
-                Text("\(app.modelStore.models.filter(\.isComplete).count) 个模型已安装 · \(deviceAssessment.memoryGB) GB 内存 · 可用 \(formattedStorage(deviceAssessment.availableStorageBytes))")
-            }
-            .font(.system(size: 9.5))
-            .lineLimit(2)
+            Text("所有翻译都在本机完成 · 正文不会上传")
+                .font(.system(size: 9.5))
             Spacer(minLength: 0)
         }
         .foregroundStyle(Palette.inkTertiary)
         .padding(.top, 2)
-    }
-
-    private func formattedStorage(_ bytes: Int64) -> String {
-        ByteCountFormatter.string(fromByteCount: max(0, bytes), countStyle: .file)
     }
 
     // MARK: Helpers
@@ -1786,32 +1784,33 @@ private struct ModelFamilyDetailSheet: View {
     let contextLength: Int
 
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.openURL) private var openURL
+    @State private var showsTechnicalDetails = false
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 14) {
                 header
                 Text(family.summary)
                     .font(.system(size: 12.5))
                     .foregroundStyle(Palette.inkSecondary)
                     .lineSpacing(3)
                     .fixedSize(horizontal: false, vertical: true)
-                metaRow
                 Text(family.notes)
                     .font(.system(size: 11))
                     .foregroundStyle(Palette.inkTertiary)
                     .lineSpacing(2.5)
                     .fixedSize(horizontal: false, vertical: true)
+
                 if !family.isCustom {
-                    if family.variants.contains(where: {
-                        deviceAssessment.compatibility(for: $0, requiresStorage: false).isSupported
-                    }) {
+                    if availableVariants.isEmpty {
+                        Text("这个模型不适合当前设备。")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(Palette.vermilion)
+                            .padding(.top, 2)
+                    } else {
                         performanceSection
                     }
-                    compatibilitySection
                 }
-                links
             }
             .padding(.horizontal, 20)
             .padding(.top, 26)
@@ -1840,7 +1839,7 @@ private struct ModelFamilyDetailSheet: View {
         .presentationDragIndicator(.visible)
         #endif
         #if os(macOS)
-        .frame(minWidth: 460, minHeight: 420)
+        .frame(minWidth: 460, minHeight: 380)
         #endif
     }
 
@@ -1858,7 +1857,7 @@ private struct ModelFamilyDetailSheet: View {
                 Text(family.name)
                     .font(Typo.bookTitle(19))
                     .foregroundStyle(Palette.ink)
-                Text("\(family.publisher) · \(family.parameterLabel)")
+                Text(family.badge)
                     .font(.system(size: 10.5))
                     .foregroundStyle(Palette.inkTertiary)
             }
@@ -1866,38 +1865,26 @@ private struct ModelFamilyDetailSheet: View {
         }
     }
 
-    private var metaRow: some View {
-        HStack(spacing: 6) {
-            detailChip(family.languageLabel)
-            detailChip(family.license)
-            detailChip(family.badge)
+    private var availableVariants: [ModelVariant] {
+        family.variants.filter {
+            deviceAssessment.compatibility(for: $0, requiresStorage: false).isSupported
         }
     }
 
-    private func detailChip(_ text: String) -> some View {
-        Text(text)
-            .font(.system(size: 9.5, weight: .medium))
-            .foregroundStyle(Palette.inkSecondary)
-            .padding(.horizontal, 7)
-            .padding(.vertical, 3)
-            .background(Capsule().fill(Palette.paper.opacity(0.75)))
-            .overlay(Capsule().stroke(Palette.line.opacity(0.45), lineWidth: 0.5))
-            .lineLimit(1)
-    }
-
     private var performanceSection: some View {
-        let estimates = family.variants.map { estimate(for: $0) }
+        let variants = availableVariants
+        let estimates = variants.map { estimate(for: $0) }
         let representative = estimates.first(where: { $0.generationSampleCount > 0 })
             ?? estimates.first
 
         return VStack(alignment: .leading, spacing: 7) {
             HStack(alignment: .firstTextBaseline) {
-                Text("性能估算")
+                Text("大概要多久")
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(Palette.ink)
                 Spacer()
                 if let representative {
-                    Text(representative.generationSampleCount > 0 ? "本机校准" : "规格估算")
+                    Text(representative.generationSampleCount > 0 ? "本机实测" : "初步估算")
                         .font(.system(size: 9, weight: .medium))
                         .foregroundStyle(confidenceColor(representative.confidence))
                 }
@@ -1906,52 +1893,64 @@ private struct ModelFamilyDetailSheet: View {
             VStack(spacing: 5) {
                 HStack(spacing: 8) {
                     Text("版本")
-                        .frame(width: 62, alignment: .leading)
-                    Text("内存")
-                        .frame(width: 66, alignment: .trailing)
-                    Text("解码")
-                        .frame(width: 74, alignment: .trailing)
+                        .frame(width: 66, alignment: .leading)
+                    Text("大小")
+                        .frame(width: 72, alignment: .trailing)
                     Text("每章")
                         .frame(maxWidth: .infinity, alignment: .trailing)
                 }
                 .font(.system(size: 9, weight: .medium))
                 .foregroundStyle(Palette.inkTertiary)
 
-                ForEach(family.variants) { variant in
+                ForEach(variants) { variant in
                     let estimate = estimate(for: variant)
                     HStack(spacing: 8) {
                         Text(variant.name)
                             .font(.system(size: 10.5, weight: .medium, design: .rounded))
                             .foregroundStyle(Palette.ink)
-                            .frame(width: 62, alignment: .leading)
-                        Text(estimate.memoryLabel)
-                            .frame(width: 66, alignment: .trailing)
-                            .foregroundStyle(
-                                estimate.isMemoryTight
-                                    ? Palette.vermilion
-                                    : (variant.isMemoryTight(memoryGB: deviceAssessment.memoryGB)
-                                        ? Palette.gold
-                                        : Palette.inkSecondary)
-                            )
-                        Text(estimate.decodeLabel)
-                            .frame(width: 74, alignment: .trailing)
+                            .frame(width: 66, alignment: .leading)
+                        Text(variant.sizeLabel)
+                            .frame(width: 72, alignment: .trailing)
                         Text(estimate.chapterLabel)
                             .frame(maxWidth: .infinity, alignment: .trailing)
                     }
-                    .font(.system(size: 9.5, design: .rounded))
+                    .font(.system(size: 9.8, design: .rounded))
                     .foregroundStyle(Palette.inkSecondary)
-                    .help("\(estimate.basis)；解码 \(estimate.decodeRangeLabel)，每章 \(estimate.chapterRangeLabel)")
                 }
             }
 
             if let representative {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("首次加载 \(representative.loadLabel) · \(representative.basis)；实测样本增加后会自动收紧范围。")
-                    Text("误差范围：解码 \(representative.decodeRangeLabel)，每章 \(representative.chapterRangeLabel)。内存为权重 + KV + 运行时，兼容性门槛另含系统余量。")
+                Text("首次加载 \(representative.loadLabel) · \(representative.basis)。")
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(Palette.inkTertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                DisclosureGroup(isExpanded: $showsTechnicalDetails) {
+                    VStack(alignment: .leading, spacing: 5) {
+                        ForEach(variants) { variant in
+                            let estimate = estimate(for: variant)
+                            HStack(spacing: 8) {
+                                Text(variant.name)
+                                    .frame(width: 62, alignment: .leading)
+                                Text("峰值内存 \(estimate.memoryLabel)")
+                                    .frame(width: 106, alignment: .leading)
+                                Text("解码 \(estimate.decodeLabel)")
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                            .font(.system(size: 9.2, design: .rounded))
+                            .foregroundStyle(Palette.inkSecondary)
+                        }
+                        Text("误差：解码 \(representative.decodeRangeLabel)，每章 \(representative.chapterRangeLabel)。内存 = 权重 + KV + 运行时。")
+                            .font(.system(size: 9))
+                            .foregroundStyle(Palette.inkTertiary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(.top, 4)
+                } label: {
+                    Text("技术细节")
+                        .font(.system(size: 9.5, weight: .medium))
+                        .foregroundStyle(Palette.inkSecondary)
                 }
-                .font(.system(size: 9.5))
-                .foregroundStyle(Palette.inkTertiary)
-                .fixedSize(horizontal: false, vertical: true)
             }
         }
         .padding(10)
@@ -1978,72 +1977,6 @@ private struct ModelFamilyDetailSheet: View {
         case .measured: Palette.moss
         case .family: Palette.gold
         case .estimated: Palette.inkTertiary
-        }
-    }
-
-    private var compatibilitySection: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            Text("本机兼容性")
-                .font(.system(size: 11.5, weight: .semibold))
-                .foregroundStyle(Palette.ink)
-            ForEach(family.variants) { variant in
-                HStack(spacing: 8) {
-                    Text(variant.name)
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(Palette.ink)
-                    Text(variant.sizeLabel)
-                        .font(.system(size: 10, design: .rounded))
-                        .foregroundStyle(Palette.inkTertiary)
-                    Spacer()
-                    Text(statusText(for: variant))
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(statusColor(for: variant))
-                }
-            }
-        }
-    }
-
-    private func statusText(for variant: ModelVariant) -> String {
-        let compatibility = deviceAssessment.compatibility(for: variant, requiresStorage: false)
-        if !compatibility.isSupported { return compatibility.badgeText }
-        if variant.isMemoryTight(memoryGB: deviceAssessment.memoryGB) {
-            return "内存紧张"
-        }
-        return "可用"
-    }
-
-    private func statusColor(for variant: ModelVariant) -> Color {
-        let compatibility = deviceAssessment.compatibility(for: variant, requiresStorage: false)
-        if !compatibility.isSupported { return Palette.vermilion }
-        if variant.isMemoryTight(memoryGB: deviceAssessment.memoryGB) { return Palette.gold }
-        return Palette.moss
-    }
-
-    @ViewBuilder
-    private var links: some View {
-        if !family.isCustom {
-            VStack(alignment: .leading, spacing: 8) {
-                if let source = family.sourceURL {
-                    Button("模型主页") { openURL(source) }
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(Palette.vermilion)
-                        .buttonStyle(.plain)
-                }
-                if let download = family.downloadPageURL {
-                    Button("GGUF 仓库") { openURL(download) }
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(Palette.inkSecondary)
-                        .buttonStyle(.plain)
-                }
-                if let repository = family.repository {
-                    Text("下载源：魔搭 ModelScope → Hugging Face")
-                        .font(.system(size: 10))
-                        .foregroundStyle(Palette.inkTertiary)
-                    Text(repository)
-                        .font(.system(size: 9.5, design: .monospaced))
-                        .foregroundStyle(Palette.inkTertiary)
-                }
-            }
         }
     }
 
