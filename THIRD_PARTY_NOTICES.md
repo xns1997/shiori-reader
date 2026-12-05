@@ -1,5 +1,8 @@
 # Third-party notices
 
+The app's About → Open Source page shows these components and the full MIT /
+Apache 2.0 texts from resources bundled in the app.
+
 ## llama.cpp
 MIT License. Copyright (c) 2023-2026 The ggml authors.
 https://github.com/ggml-org/llama.cpp

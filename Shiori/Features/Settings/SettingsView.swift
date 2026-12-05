@@ -2050,6 +2050,7 @@ struct AboutView: View {
                 statement
                 colophon
                 disclaimer
+                openSource
                 Text("Made for slow reading.")
                     .font(.system(size: 11, design: .serif))
                     .italic()
@@ -2104,7 +2105,7 @@ struct AboutView: View {
             PageRule()
             aboutRow("设计", value: "和纸、朱红与明朝体")
             PageRule()
-            aboutRow("翻译", value: "llama.cpp · Index-Translate 2B")
+            aboutRow("翻译", value: "llama.cpp 本机推理")
             PageRule()
             aboutRow("内容", value: "小説家になろう公开页面")
             PageRule()
@@ -2137,16 +2138,44 @@ struct AboutView: View {
                 .font(.system(size: 11))
                 .foregroundStyle(Palette.inkSecondary)
                 .lineSpacing(3.5)
-            HStack(spacing: 18) {
-                Button("访问小説家になろう") {
-                    openURL(URL(string: "https://syosetu.com/")!)
-                }
-                Button("Index-Translate") {
-                    openURL(URL(string: "https://github.com/bilibili/Index-Translate")!)
-                }
+            Button("访问小説家になろう") {
+                openURL(URL(string: "https://syosetu.com/")!)
             }
             .font(.system(size: 11, weight: .medium))
             .foregroundStyle(Palette.vermilion)
+            .buttonStyle(.plain)
+        }
+        .padding(.top, 4)
+    }
+
+    private var openSource: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("开源与第三方组件")
+                .font(Typo.section(18))
+                .foregroundStyle(Palette.ink)
+            PageRule()
+            Text("栞使用 llama.cpp 在本机推理；可选的翻译模型采用 Apache 2.0。模型权重不随 App 分发，按需下载。")
+                .font(.system(size: 11))
+                .foregroundStyle(Palette.inkSecondary)
+                .lineSpacing(3.5)
+            VStack(spacing: 0) {
+                aboutRow("推理", value: "llama.cpp（MIT）")
+                PageRule()
+                aboutRow("模型", value: "Index / MiniCPM5 / Qwen4（Apache 2.0）")
+                PageRule()
+            }
+            NavigationLink {
+                OpenSourceLicensesView()
+            } label: {
+                HStack(spacing: 4) {
+                    Text("查看开源许可与全文")
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 8, weight: .semibold))
+                }
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(Palette.vermilion)
+                .minimumHitTarget()
+            }
             .buttonStyle(.plain)
         }
         .padding(.top, 4)
@@ -2156,5 +2185,235 @@ struct AboutView: View {
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0"
         let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1"
         return "\(version) (\(build))"
+    }
+}
+
+// MARK: - Open source licenses
+
+private struct OpenSourceComponent: Identifiable {
+    let name: String
+    let role: String
+    let license: String
+    let url: URL
+
+    var id: String { name }
+}
+
+private enum LicenseDocument: String, CaseIterable, Identifiable {
+    case llamaMIT = "llama.cpp-MIT"
+    case apache = "Apache-2.0"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .llamaMIT: "llama.cpp"
+        case .apache: "Apache License 2.0"
+        }
+    }
+
+    var licenseName: String {
+        switch self {
+        case .llamaMIT: "MIT"
+        case .apache: "Apache 2.0"
+        }
+    }
+
+    var summary: String {
+        switch self {
+        case .llamaMIT:
+            "llama.cpp 以 MIT 许可证分发。栞通过预编译的 llama.xcframework 在本机运行它。"
+        case .apache:
+            "Index-Translate、MiniCPM5 与 Qwen4 的模型权重以 Apache License 2.0 分发。模型权重不随 App 安装包提供，而是在应用内按需下载。"
+        }
+    }
+
+    var sourceURL: URL? {
+        switch self {
+        case .llamaMIT: URL(string: "https://github.com/ggml-org/llama.cpp")
+        case .apache: URL(string: "https://www.apache.org/licenses/LICENSE-2.0")
+        }
+    }
+
+    var text: String? {
+        LicenseResource.text(named: rawValue)
+    }
+}
+
+private enum LicenseResource {
+    static func text(named name: String) -> String? {
+        let bundle = Bundle.main
+        let candidates = [
+            bundle.url(forResource: name, withExtension: "txt", subdirectory: "Licenses"),
+            bundle.url(forResource: name, withExtension: "txt", subdirectory: "Resources/Licenses"),
+            bundle.url(forResource: name, withExtension: "txt"),
+        ]
+        for case let url? in candidates {
+            if let text = try? String(contentsOf: url, encoding: .utf8), !text.isEmpty {
+                return text
+            }
+        }
+        return nil
+    }
+}
+
+private struct OpenSourceLicensesView: View {
+    @Environment(\.openURL) private var openURL
+
+    private let components: [OpenSourceComponent] = [
+        OpenSourceComponent(
+            name: "llama.cpp",
+            role: "本地推理引擎",
+            license: "MIT",
+            url: URL(string: "https://github.com/ggml-org/llama.cpp")!
+        ),
+        OpenSourceComponent(
+            name: "Index-Translate 2B",
+            role: "可选翻译模型",
+            license: "Apache 2.0",
+            url: URL(string: "https://github.com/bilibili/Index-Translate")!
+        ),
+        OpenSourceComponent(
+            name: "MiniCPM5 2B",
+            role: "可选翻译模型",
+            license: "Apache 2.0",
+            url: URL(string: "https://huggingface.co/openbmb/MiniCPM5-2B")!
+        ),
+        OpenSourceComponent(
+            name: "Qwen4-35B-A3B",
+            role: "可选翻译模型",
+            license: "Apache 2.0",
+            url: URL(string: "https://huggingface.co/Qwen/Qwen4-35B-A3B")!
+        ),
+    ]
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                Text("栞使用以下开源软件与模型。模型权重不随 App 安装包提供，下载后按对应许可证使用。")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Palette.inkSecondary)
+                    .lineSpacing(3.5)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                VStack(spacing: 0) {
+                    PageRule()
+                    ForEach(components) { component in
+                        componentRow(component)
+                        PageRule()
+                    }
+                }
+
+                Text("许可证全文")
+                    .font(Typo.section(18))
+                    .foregroundStyle(Palette.ink)
+                PageRule()
+                VStack(spacing: 0) {
+                    ForEach(LicenseDocument.allCases) { document in
+                        NavigationLink {
+                            LicenseTextView(document: document)
+                        } label: {
+                            HStack(spacing: 8) {
+                                Text(document.title)
+                                    .font(.system(size: 11.5, weight: .medium))
+                                    .foregroundStyle(Palette.ink)
+                                Spacer()
+                                Text(document.licenseName)
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(Palette.inkTertiary)
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 9, weight: .semibold))
+                                    .foregroundStyle(Palette.inkTertiary)
+                            }
+                            .padding(.vertical, 12)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        PageRule()
+                    }
+                }
+            }
+            .padding(.horizontal, 22)
+            .padding(.top, 18)
+            .padding(.bottom, 24)
+            .contentColumn(maxWidth: 560)
+        }
+        .pageScrollIndicators()
+        .background(PaperBackdrop())
+        .navigationTitle("开源许可")
+        .mastheadTitle("开源许可")
+        .inlineNavigationTitle()
+    }
+
+    private func componentRow(_ component: OpenSourceComponent) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(component.name)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(Palette.ink)
+                Spacer()
+                Text(component.license)
+                    .font(.system(size: 10))
+                    .foregroundStyle(Palette.inkTertiary)
+            }
+            Text(component.role)
+                .font(.system(size: 10))
+                .foregroundStyle(Palette.inkTertiary)
+            Button("查看项目") {
+                openURL(component.url)
+            }
+            .font(.system(size: 10.5, weight: .medium))
+            .foregroundStyle(Palette.vermilion)
+            .buttonStyle(.plain)
+            .minimumHitTarget()
+        }
+        .padding(.vertical, 10)
+    }
+}
+
+private struct LicenseTextView: View {
+    let document: LicenseDocument
+
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                Text(document.summary)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Palette.inkSecondary)
+                    .lineSpacing(3.5)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let sourceURL = document.sourceURL {
+                    Button("查看许可证来源") {
+                        openURL(sourceURL)
+                    }
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(Palette.vermilion)
+                    .buttonStyle(.plain)
+                }
+                PageRule()
+                if let text = document.text {
+                    Text(text)
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(Palette.inkSecondary)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    Text("许可全文未打包进当前构建，请通过上方来源链接查看。")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Palette.inkTertiary)
+                }
+            }
+            .padding(.horizontal, 22)
+            .padding(.top, 18)
+            .padding(.bottom, 24)
+            .contentColumn(maxWidth: 560)
+        }
+        .pageScrollIndicators()
+        .background(PaperBackdrop())
+        .navigationTitle(document.title)
+        .mastheadTitle(document.title)
+        .inlineNavigationTitle()
     }
 }
