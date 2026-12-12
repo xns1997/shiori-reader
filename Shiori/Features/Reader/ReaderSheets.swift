@@ -61,10 +61,7 @@ struct ReaderTOCDrawer: View {
                                 LazyVStack(spacing: 0, pinnedViews: [.sectionHeaders]) {
                                     ForEach(groups) { group in
                                         Section {
-                                            ForEach(group.chapters) { chapter in
-                                                chapterRow(chapter)
-                                                Hairline().padding(.leading, 59)
-                                            }
+                                            chapterRows(group)
                                         } header: {
                                             ChapterListGroupHeader(
                                                 title: group.title,
@@ -302,6 +299,13 @@ struct ReaderTOCDrawer: View {
             book: viewModel.novel.code,
             language: viewModel.translationLanguage
         )
+    }
+
+    private func chapterRows(_ group: ChapterGroup) -> some View {
+        ForEach(group.chapters) { chapter in
+            chapterRow(chapter)
+            Hairline().padding(.leading, 59)
+        }
     }
 
     private func chapterRow(_ chapter: TOCChapter) -> some View {

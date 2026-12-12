@@ -33,12 +33,13 @@ enum SyosetuParser {
                 .map(cleanText) ?? "第\(index)话"
             let dateText = firstGroup(#"<div class="p-eplist__update">\s*(\d{4}/\d{2}/\d{2} \d{2}:\d{2})"#, in: block)
             let groupTitle = titles.last(where: { $0.range.location < item.range.location })?.text
+            let section = (groupTitle?.isEmpty == false) ? groupTitle : nil
 
             chapters.append(TOCChapter(
                 index: index,
                 title: chapterTitle.isEmpty ? "第\(index)话" : chapterTitle,
                 updatedAt: dateText.flatMap(parseSiteDate),
-                group: groupTitle
+                group: section
             ))
         }
 

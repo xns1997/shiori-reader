@@ -46,7 +46,20 @@ actor SyosetuWebClient {
                 // chapters missing used to persist the truncation.
                 let html = try await html(from: url)
                 let result = SyosetuParser.parseTOC(html)
-                chapters.append(contentsOf: result.chapters)
+                // The site prints a 章 heading only on the TOC page where that 章
+                // starts, so a page usually opens with episodes continuing the
+                // previous page's section. Carry that section forward; otherwise
+                // every page break becomes a phantom「正文」group.
+                var carried = chapters.last(where: { $0.group?.isEmpty == false })?.group
+                chapters.append(contentsOf: result.chapters.map { chapter in
+                    var chapter = chapter
+                    if let group = chapter.group, !group.isEmpty {
+                        carried = group
+                    } else if let carried {
+                        chapter.group = carried
+                    }
+                    return chapter
+                })
             }
         }
 

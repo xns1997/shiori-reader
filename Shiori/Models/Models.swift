@@ -177,9 +177,9 @@ struct AnimeCatalogPage: Sendable {
 struct ChapterGroup: Identifiable, Codable, Hashable, Sendable {
     var title: String
     var chapters: [TOCChapter]
-    /// Title plus the first chapter index: an ungrouped remainder following a
-    /// named group is also called "正文", and duplicate `ForEach` ids make
-    /// SwiftUI render the wrong rows.
+    /// Title plus the first chapter index: long works repeat section names
+    /// (「番外編」 many times), and duplicate ids make SwiftUI render the wrong
+    /// rows and expand every namesake group together.
     var id: String { "\(title)#\(chapters.first?.index ?? -1)" }
 }
 
@@ -197,20 +197,28 @@ struct NovelDetail: Sendable {
 
     var groups: [ChapterGroup] {
         var result: [ChapterGroup] = []
-        var currentTitle = "正文"
+        // nil until the TOC produced a 章 heading; episodes before the first 章
+        // fall back to the「正文」group, as they always have.
+        var openSection: String?
         var current: [TOCChapter] = []
 
         func flush() {
             guard !current.isEmpty else { return }
-            result.append(ChapterGroup(title: currentTitle, chapters: current))
+            result.append(ChapterGroup(title: openSection ?? "正文", chapters: current))
             current = []
         }
 
         for chapter in toc {
-            let title = chapter.group?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "正文"
-            if title != currentTitle {
-                flush()
-                currentTitle = title
+            let named = chapter.group?.trimmingCharacters(in: .whitespacesAndNewlines)
+            // 小説家になろう paginates the TOC by 100 episodes and prints a 章
+            // heading only on the page where that 章 begins. The continuation of
+            // a section therefore arrives with an empty group; keep it inside the
+            // open section instead of opening a phantom「正文」at every page break.
+            if let named, !named.isEmpty {
+                if named != openSection {
+                    flush()
+                    openSection = named
+                }
             }
             current.append(chapter)
         }

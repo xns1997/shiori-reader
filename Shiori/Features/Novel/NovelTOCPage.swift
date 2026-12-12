@@ -72,10 +72,7 @@ struct NovelTOCPage: View {
                         LazyVStack(spacing: 0, pinnedViews: [.sectionHeaders]) {
                             ForEach(filteredGroups) { group in
                                 Section {
-                                    ForEach(group.chapters) { chapter in
-                                        chapterRow(chapter)
-                                        Hairline().padding(.leading, 59)
-                                    }
+                                    chapterRows(group)
                                 } header: {
                                     ChapterListGroupHeader(title: group.title, count: group.chapters.count)
                                         .background(Palette.paper.opacity(0.97))
@@ -170,6 +167,13 @@ struct NovelTOCPage: View {
         .frame(maxWidth: 620)
         .padding(.horizontal, 20)
         .padding(.bottom, 12)
+    }
+
+    private func chapterRows(_ group: ChapterGroup) -> some View {
+        ForEach(group.chapters) { chapter in
+            chapterRow(chapter)
+            Hairline().padding(.leading, 59)
+        }
     }
 
     private func translatedTitle(_ index: Int) -> String? {

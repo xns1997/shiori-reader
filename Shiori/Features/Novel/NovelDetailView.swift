@@ -9,6 +9,9 @@ struct NovelDetailView: View {
     @State private var isLoading = true
     @State private var errorMessage: String?
     @State private var synopsisExpanded = false
+    /// Keyed by `ChapterGroup.id` (title plus first chapter index), never by the
+    /// title alone: long works repeat section names, and a title key opened every
+    /// namesake group at once.
     @State private var expandedGroups: Set<String> = []
     @State private var tocQuery = ""
     @State private var loadToken = UUID()
@@ -753,18 +756,14 @@ struct NovelDetailView: View {
         VStack(spacing: 0) {
             if groupIndex > 0 { Hairline() }
             Button {
-                withAnimation(.spring(response: 0.35, dampingFraction: 0.92)) {
-                    if expandedGroups.contains(group.title) {
-                        expandedGroups.remove(group.title)
-                    } else {
-                        expandedGroups.insert(group.title)
-                    }
-                }
+                toggleExpansion(of: group)
             } label: {
                 ChapterListGroupHeader(
                     title: group.title,
                     count: group.chapters.count,
-                    isExpanded: expandedGroups.contains(group.title),
+                    // Filtered groups carry a different id, so show the chevron
+                    // open whenever their rows are forced visible.
+                    isExpanded: isTOCSearching || expandedGroups.contains(group.id),
                     horizontalPadding: 8
                 )
             }
@@ -773,11 +772,21 @@ struct NovelDetailView: View {
             // While searching, always show the matching rows: filtering already
             // narrowed every group to its hits, so keeping the collapse state
             // made a successful search look like it found nothing.
-            if isTOCSearching || expandedGroups.contains(group.title) {
+            if isTOCSearching || expandedGroups.contains(group.id) {
                 ForEach(group.chapters) { chapter in
                     chapterRow(chapter)
                     Hairline().padding(.leading, 51)
                 }
+            }
+        }
+    }
+
+    private func toggleExpansion(of group: ChapterGroup) {
+        withAnimation(.spring(response: 0.35, dampingFraction: 0.92)) {
+            if expandedGroups.contains(group.id) {
+                expandedGroups.remove(group.id)
+            } else {
+                expandedGroups.insert(group.id)
             }
         }
     }
@@ -915,9 +924,13 @@ struct NovelDetailView: View {
     private func revealReadingProgress(_ proxy: ScrollViewProxy) {
         guard let detail else { return }
         let target = currentChapterIndex
-        // Ungrouped chapters live in the implicit "正文" group.
-        let group = detail.chapter(at: target)?.group ?? "正文"
-        expandedGroups.insert(group)
+        // Match the group by membership, not by name: a repeated section title
+        // would otherwise expand a namesake group and leave this one closed.
+        if let group = detail.groups.first(where: { group in
+            group.chapters.contains { $0.index == target }
+        }) {
+            expandedGroups.insert(group.id)
+        }
         // Give the (lazily built) row a frame to exist before scrolling to it.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
             withAnimation(.easeInOut(duration: 0.25)) {
@@ -1054,10 +1067,12 @@ struct NovelDetailView: View {
         detail = loaded
         app.library.updateNovel(loaded.novel)
         if expandedGroups.isEmpty {
-            let currentGroup = loaded.chapter(at: currentChapterIndex)?.group
-                ?? loaded.groups.first?.title
-                ?? "正文"
-            expandedGroups = [currentGroup, loaded.groups.first?.title ?? "正文"]
+            // Open the reading group and the first group. Both are keyed by the
+            // group id so repeated section titles stay independent.
+            let readingGroup = loaded.groups.first { group in
+                group.chapters.contains { $0.index == currentChapterIndex }
+            } ?? loaded.groups.first
+            expandedGroups = Set([readingGroup?.id, loaded.groups.first?.id].compactMap { $0 })
         }
     }
 
